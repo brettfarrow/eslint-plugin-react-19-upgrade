@@ -1,30 +1,13 @@
-// rules/no-shallow-renderer.js
+// src/rules/no-shallow-renderer.ts
+
+import type { PluginRule } from "./utils/compat";
+import { quoteOf } from "./utils/compat";
+import { isRequireOf } from "./utils/module-usage";
 
 const SOURCE = "react-test-renderer/shallow";
 const REPLACEMENT = "react-shallow-renderer";
 
-function isRequireShallowRenderer(node) {
-  return (
-    node &&
-    node.type === "CallExpression" &&
-    node.callee.type === "Identifier" &&
-    node.callee.name === "require" &&
-    node.arguments.length === 1 &&
-    node.arguments[0].type === "Literal" &&
-    node.arguments[0].value === SOURCE
-  );
-}
-
-function quoteFromSource(sourceNode) {
-  const raw = sourceNode && sourceNode.raw;
-  if (typeof raw === "string" && raw.length >= 1) {
-    const first = raw[0];
-    if (first === "'" || first === '"') return first;
-  }
-  return '"';
-}
-
-module.exports = {
+const rule: PluginRule = {
   meta: {
     type: "problem",
     docs: {
@@ -46,7 +29,7 @@ module.exports = {
       ImportDeclaration(node) {
         if (node.source.value !== SOURCE) return;
 
-        const quote = quoteFromSource(node.source);
+        const quote = quoteOf(node.source);
         context.report({
           node,
           messageId: "noShallowRenderer",
@@ -60,10 +43,10 @@ module.exports = {
       },
 
       CallExpression(node) {
-        if (!isRequireShallowRenderer(node)) return;
+        if (!isRequireOf(node, SOURCE)) return;
 
-        const sourceNode = node.arguments[0];
-        const quote = quoteFromSource(sourceNode);
+        const sourceNode = node.arguments[0]!;
+        const quote = quoteOf(sourceNode.type === "Literal" ? sourceNode : null);
         context.report({
           node,
           messageId: "noShallowRenderer",
@@ -78,3 +61,5 @@ module.exports = {
     };
   },
 };
+
+export = rule;

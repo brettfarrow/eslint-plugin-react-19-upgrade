@@ -48,6 +48,9 @@ web_modules/
 # TypeScript cache
 *.tsbuildinfo
 
+# TLA-ts counterexample traces
+Program_TTrace_*
+
 # Optional npm cache directory
 .npm
 

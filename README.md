@@ -53,12 +53,12 @@ Then configure the rules you want to use under the rules section.
 
 ## Supported Rules
 
-- `no-default-props`: Move `defaultProps` to default parameters in the destructured props. Fixable by ESLint.
+- `no-default-props`: Move `defaultProps` to default parameters in the destructured props. Fixable by ESLint. A default already written in the pattern is replaced by the `defaultProps` value, which is the one React 18 used. The rule reports without a fix when the move would change behavior or produce invalid code: a key missing from a pattern that has a `...rest` element (the rest object would lose it), or a missing key that is a reserved word or clashes with a name the pattern already binds.
 - `no-prop-types`: Avoid using `propTypes` as they are now ignored in React 19.
 - `no-legacy-context`: Disallow the use of legacy context APIs in React class components.
 - `no-string-refs`: Disallow the use of string refs in React components.
 - `no-factories`: Disallow module pattern factories and React.createFactory.
-- `no-legacy-react-dom`: Disallow removed `react-dom` APIs (`render`, `hydrate`, `unmountComponentAtNode`, `findDOMNode`, plus the removed `unstable_flushControlled`, `unstable_createEventHandle`, `renderSubtreeIntoContainer`/`unstable_renderSubtreeIntoContainer`, and `unstable_runWithPriority`). Use `createRoot`/`hydrateRoot` from `react-dom/client`, or refs, instead.
+- `no-legacy-react-dom`: Disallow removed `react-dom` APIs, however they are reached: named or string-named imports, `ReactDOM.render`, `ReactDOM["render"]`, `const { render } = ReactDOM`, aliases of the namespace, and `require("react-dom")`. Covers `render`, `hydrate`, `unmountComponentAtNode`, `findDOMNode`, plus the removed `unstable_flushControlled`, `unstable_createEventHandle`, `renderSubtreeIntoContainer`/`unstable_renderSubtreeIntoContainer`, and `unstable_runWithPriority`. Use `createRoot`/`hydrateRoot` from `react-dom/client`, or refs, instead.
 - `no-legacy-react-dom-server`: Disallow `renderToNodeStream` and `renderToStaticNodeStream` from `react-dom/server`. Use `renderToPipeableStream` instead (note: different signature).
 - `no-legacy-test-utils`: Disallow importing from `react-dom/test-utils`, which is removed entirely in React 19. `act` imports are rewritten to import from `react` (Fixable by ESLint); the other utilities (`Simulate`, `renderIntoDocument`, etc.) are reported with a pointer to `@testing-library/react`. Supersedes `no-legacy-test-utils-act` — enable one or the other, not both.
 - `no-legacy-test-utils-act`: Import `act` from `react`, not `react-dom/test-utils`. Fixable by ESLint. Narrower than `no-legacy-test-utils` (only flags `act`); kept for backwards compatibility.
@@ -69,3 +69,25 @@ Then configure the rules you want to use under the rules section.
 ### `element.ref` access
 
 React 19 makes `ref` a regular prop, so `element.ref` becomes `element.props.ref`. This plugin does not lint for it — any sound static heuristic either misses real cases or produces false positives on valid code. Use the official React codemod instead: `npx codemod@latest react/19/replace-ref-access`.
+
+## Development
+
+The plugin is written in TypeScript under `src/` and compiled to CommonJS in `dist/`, which is what gets published.
+
+```
+$ npm install
+$ npm run build      # compile src/ to dist/
+$ npm run typecheck  # type-check src/ and tests/
+$ npm test           # build, type-check, then run tests/tests.mts against dist/
+$ npm run test:models  # model-check the autofixes and API detection with TLA-ts
+```
+
+The tests run with Node's built-in TypeScript support, so Node 22.18 or later is needed to develop. The published plugin itself has no such requirement.
+
+`tests/models/` holds [TLA-ts](https://tla-ts.com) models. Each one drives the compiled rules in `dist/` with a mock ESLint context and checks a property across every input within small bounds:
+
+- `no-default-props.tla.ts` and `no-default-props-reserved.tla.ts`: the autofix keeps every prop value the component sees, and never produces duplicate or reserved-word bindings.
+- `removed-api-coverage.tla.ts`: the removed-API rules report a removed export exactly once however it is reached, and never report a supported one.
+- `test-utils-act.tla.ts`: the `act` import rewrite keeps every binding and its quote style.
+
+A run takes about a minute. The models are not type-checked or published.
