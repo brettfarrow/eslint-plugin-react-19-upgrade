@@ -183,6 +183,7 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
     `Component.propTypes = { a: 1 };`,            // different property name
     `Component.defaultProps = otherDefaults;`,    // right is not ObjectExpression
     `Component["defaultProps"] = { a: 1 };`,      // computed member
+    `Component[defaultProps] = { a: 1 };`,        // some other property
   ],
   invalid: [
     // --- simple arrow FC, single key, destructured + shorthand ---
@@ -244,11 +245,11 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       errors: 1,
       output: `const C = ({ a = 1, b = 2 }) => <div>{a}{b}</div>; `,
     },
-    // key in defaults but not in destructure — appended to destructure
+    // key in defaults but not in destructure — reports, but no fix
     {
       code: `const C = ({ a }) => <div />; C.defaultProps = { a: 1, b: 2 };`,
       errors: 1,
-      output: `const C = ({ a = 1, b = 2 }) => <div />; `,
+      output: null,
     },
     // key in destructure but not in defaults — left untouched
     {
@@ -281,7 +282,7 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       output: `const C = ({ a = 1, ...rest }) => <div {...rest} />; `,
     },
 
-    // --- added keys must be legal, unused binding names ---
+    // --- keys the pattern does not name are never added to it ---
     {
       code: `const C = ({ a: b }) => <div>{b}</div>; C.defaultProps = { b: 2 };`,
       errors: 1,
@@ -322,11 +323,142 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       output: null,
     },
 
+    // --- values that cannot be written as a parameter default ---
+    {
+      code: `const C = ({ onClick }) => <a onClick={onClick} />; C.defaultProps = { onClick() {} };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <div />; C.defaultProps = { a: await load() };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ load }) => <div />; C.defaultProps = { load: async () => { await x(); } };`,
+      errors: 1,
+      output: `const C = ({ load = async () => { await x(); } }) => <div />; `,
+    },
+    {
+      code: `const C = ({ a }) => <div />; C.defaultProps = { a: (1, 2) };`,
+      errors: 1,
+      output: `const C = ({ a = (1, 2) }) => <div />; `,
+    },
+
+    // --- only a statement next to the component can be removed ---
+    {
+      code: `const C = ({ a }) => <i />; const D = ({ a }) => <b />; C.defaultProps = D.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <div />; if (x) C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <div />; if (x) { C.defaultProps = { a: 1 }; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <div />; const d = (C.defaultProps = { a: 1 });`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `export default function C({ a }) { return <div />; } C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: `export default function C({ a = 1 }) { return <div />; } `,
+    },
+    {
+      code: `function make() { const C = ({ a }) => <div />; C.defaultProps = { a: 1 }; return C; }`,
+      errors: 1,
+      output: `function make() { const C = ({ a = 1 }) => <div />;  return C; }`,
+    },
+
+    // --- names in a default must not be captured by the component ---
+    {
+      code: `const name = 'x'; const C = ({ name, label }) => <div />; C.defaultProps = { label: name };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const size = 1; const C = ({ size }) => <div />; C.defaultProps = { size };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ Icon, fallback }) => <div />; C.defaultProps = { fallback: <Icon /> };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = function Named({ a }) { return <div />; }; C.defaultProps = { a: Named };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // property names and the default's own variables are not references
+      code: `const C = ({ color, style, map }) => <div />; C.defaultProps = { style: { color: x.color }, map: (color) => color };`,
+      errors: 1,
+      output: `const C = ({ color, style = { color: x.color }, map = (color) => color }) => <div />; `,
+    },
+
+    // --- a new binding would shadow a name or clash with one ---
+    {
+      code: `import { size } from './tokens'; const C = ({ a }) => <div w={size} />; C.defaultProps = { size: 2 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => { const size = a; return <div w={size} />; }; C.defaultProps = { size: 2 };`,
+      errors: 1,
+      output: null,
+    },
+
     // --- empty defaults — reports, fix collapses the assignment ---
     {
       code: `const C = ({ a }) => <div />; C.defaultProps = {};`,
       errors: 1,
       output: `const C = ({ a }) => <div />; `,
+    },
+  ],
+});
+
+// The same rule on TypeScript source, where the parser counts the annotation as
+// part of the destructuring pattern.
+const typescriptTester = new RuleTester({
+  languageOptions: {
+    parser: babelParser,
+    parserOptions: {
+      requireConfigFile: false,
+      babelOptions: {
+        babelrc: false,
+        configFile: false,
+        parserOpts: { plugins: ["jsx", "typescript"] },
+      },
+    },
+  },
+});
+
+typescriptTester.run("no-default-props (TypeScript)", ruleNoDefaultProps, {
+  valid: [],
+  invalid: [
+    {
+      code: `const C = ({ a }: Props) => <div />; C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: `const C = ({ a = 1 }: Props) => <div />; `,
+    },
+    {
+      code: `function C({ a, ...rest }: { a?: { b: number } }) { return <div />; } C.defaultProps = { a: { b: 1 } };`,
+      errors: 1,
+      output: `function C({ a = { b: 1 }, ...rest }: { a?: { b: number } }) { return <div />; } `,
+    },
+    {
+      code: `const C = ({}: Props) => <div />; C.defaultProps = {};`,
+      errors: 1,
+      output: `const C = ({  }: Props) => <div />; `,
     },
   ],
 });

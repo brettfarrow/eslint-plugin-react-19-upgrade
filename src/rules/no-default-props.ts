@@ -3,7 +3,7 @@
 import type { Rule, Scope, SourceCode } from "eslint";
 import type * as ESTree from "estree";
 import type { PluginRule } from "./utils/compat";
-import { getScope, getSourceCode } from "./utils/compat";
+import { getScope, getSourceCode, parentOf } from "./utils/compat";
 
 type ObjectPatternProperty = ESTree.ObjectPattern["properties"][number];
 
@@ -113,25 +113,118 @@ function getPropertyKeyName(node: ESTree.Node): string | null {
   return null;
 }
 
-// defaultProps keys mapped to the source text of their values, or null when
-// a key cannot be read statically.
+// `await` and `yield` belong to the function they are written in, so they cannot
+// move into another function's parameters.
+function suspends(node: ESTree.Node, sourceCode: SourceCode): boolean {
+  if (node.type === "AwaitExpression" || node.type === "YieldExpression") {
+    return true;
+  }
+  if (isFunctionComponentNode(node)) return false;
+
+  const children = (sourceCode.visitorKeys[node.type] ?? []).flatMap(
+    (key) => (node as unknown as Record<string, ESTree.Node | ESTree.Node[]>)[key],
+  );
+  return children.some((child) => !!child && suspends(child, sourceCode));
+}
+
+// defaultProps keys mapped to their values, or null when a key cannot be read
+// statically or a value cannot be written as a parameter default.
 function getDefaultPropsMap(
   node: ESTree.ObjectExpression,
   sourceCode: SourceCode,
-): Record<string, string> | null {
-  const defaultProps: Record<string, string> = {};
+): Map<string, ESTree.Node> | null {
+  const defaultProps = new Map<string, ESTree.Node>();
 
   for (const property of node.properties) {
     const keyName = getPropertyKeyName(property);
 
-    if (!keyName || property.type !== "Property") {
+    if (
+      !keyName ||
+      property.type !== "Property" ||
+      // `onClick() {}` has no expression to use as a default.
+      property.method ||
+      suspends(property.value, sourceCode)
+    ) {
       return null;
     }
 
-    defaultProps[keyName] = sourceCode.getText(property.value);
+    defaultProps.set(keyName, property.value);
   }
 
   return defaultProps;
+}
+
+function getDefaultText(value: ESTree.Node, sourceCode: SourceCode): string {
+  const text = sourceCode.getText(value);
+  // A node's text leaves out the parentheses around it, which only a comma
+  // expression needs here.
+  return value.type === "SequenceExpression" ? `(${text})` : text;
+}
+
+function isInside(node: ESTree.Node, container: ESTree.Node): boolean {
+  return (
+    node.range![0] >= container.range![0] && node.range![1] <= container.range![1]
+  );
+}
+
+// Names `value` reads from the scopes around it.
+function getOuterNames(
+  value: ESTree.Node,
+  scope: Scope.Scope,
+  sourceCode: SourceCode,
+): Set<string> {
+  const names = new Set<string>();
+
+  (function visit(current: Scope.Scope) {
+    for (const { identifier, resolved } of current.references) {
+      const isLocal = !!resolved && isInside(resolved.scope.block, value);
+      if (isInside(identifier as ESTree.Node, value) && !isLocal) {
+        names.add(identifier.name);
+      }
+    }
+    current.childScopes.forEach(visit);
+  })(scope);
+
+  // Only newer ESLint versions record `<Icon />` as a reference to `Icon`.
+  const tokens = sourceCode.getTokens(value);
+  tokens.forEach((token, index) => {
+    if ((token.type as string) === "JSXIdentifier" && tokens[index - 1]?.value === "<") {
+      names.add(token.value);
+    }
+  });
+
+  return names;
+}
+
+// Whether every name in the defaults still means the same thing inside the
+// component's parameter list. `{ label: name }` does not when the component has
+// a `name` parameter. A variable in the component's body counts as a clash too,
+// although parameter defaults cannot see it.
+function keepsMeaning(
+  defaultProps: Map<string, ESTree.Node>,
+  componentNode: FunctionNode,
+  assignmentScope: Scope.Scope,
+  sourceCode: SourceCode,
+): boolean {
+  const componentScope = sourceCode.scopeManager.acquire(componentNode, true);
+
+  return [...defaultProps.values()].every((value) =>
+    [...getOuterNames(value, assignmentScope, sourceCode)].every(
+      (name) =>
+        findVariable(componentScope, name) === findVariable(assignmentScope, name),
+    ),
+  );
+}
+
+const BLOCK_TYPES = new Set([
+  "Program", "BlockStatement", "StaticBlock", "SwitchCase", "TSModuleBlock",
+]);
+
+// The block whose statement list holds `node`.
+function getEnclosingBlock(node: ESTree.Node): ESTree.Node | null {
+  let current: ESTree.Node | null = parentOf(node);
+  while (current && !BLOCK_TYPES.has(current.type)) current = parentOf(current);
+  return current;
 }
 
 function buildPropertyText(
@@ -167,66 +260,16 @@ function buildPropertyText(
   return null;
 }
 
-// Words that cannot name a binding in strict-mode code (modules and classes).
-const RESERVED_WORDS = new Set([
-  "arguments", "await", "break", "case", "catch", "class", "const",
-  "continue", "debugger", "default", "delete", "do", "else", "enum", "eval",
-  "export", "extends", "false", "finally", "for", "function", "if",
-  "implements", "import", "in", "instanceof", "interface", "let", "new",
-  "null", "package", "private", "protected", "public", "return", "static",
-  "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void",
-  "while", "with", "yield",
-]);
-
-function isValidBindingName(name: string): boolean {
-  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !RESERVED_WORDS.has(name);
-}
-
-// Every name a destructuring pattern binds, at any depth.
-function collectBoundNames(
-  node: ESTree.Pattern | null,
-  names: Set<string> = new Set(),
-): Set<string> {
-  if (!node) return names;
-
-  switch (node.type) {
-    case "Identifier":
-      names.add(node.name);
-      break;
-    case "ObjectPattern":
-      for (const property of node.properties) {
-        collectBoundNames(
-          property.type === "RestElement" ? property.argument : property.value,
-          names,
-        );
-      }
-      break;
-    case "ArrayPattern":
-      for (const element of node.elements) collectBoundNames(element, names);
-      break;
-    case "AssignmentPattern":
-      collectBoundNames(node.left, names);
-      break;
-    case "RestElement":
-      collectBoundNames(node.argument, names);
-      break;
-  }
-
-  return names;
-}
-
 function buildObjectPatternText(
   pattern: ESTree.ObjectPattern,
-  defaultProps: Record<string, string>,
+  defaultProps: Map<string, ESTree.Node>,
   sourceCode: SourceCode,
 ): string | null {
-  const existingKeys = new Set<string>();
+  const missingKeys = new Set(defaultProps.keys());
   const propertyTexts: string[] = [];
-  let hasRest = false;
 
   for (const property of pattern.properties) {
     if (property.type === "RestElement") {
-      hasRest = true;
       propertyTexts.push(sourceCode.getText(property));
       continue;
     }
@@ -237,52 +280,49 @@ function buildObjectPatternText(
       return null;
     }
 
-    existingKeys.add(keyName);
+    const defaultValue = defaultProps.get(keyName);
 
-    if (Object.hasOwn(defaultProps, keyName)) {
-      const propertyText = buildPropertyText(
-        property,
-        defaultProps[keyName]!,
-        sourceCode,
-      );
-
-      if (!propertyText) {
-        return null;
-      }
-
-      propertyTexts.push(propertyText);
+    if (!defaultValue) {
+      propertyTexts.push(sourceCode.getText(property));
       continue;
     }
 
-    propertyTexts.push(sourceCode.getText(property));
+    missingKeys.delete(keyName);
+
+    const propertyText = buildPropertyText(
+      property,
+      getDefaultText(defaultValue, sourceCode),
+      sourceCode,
+    );
+
+    if (!propertyText) {
+      return null;
+    }
+
+    propertyTexts.push(propertyText);
   }
 
-  const missingKeys = Object.keys(defaultProps).filter(
-    (key) => !existingKeys.has(key),
-  );
-
-  if (missingKeys.length > 0) {
-    // Destructuring a missing key would take it out of the rest object, which
-    // used to receive it from defaultProps.
-    if (hasRest) {
-      return null;
-    }
-
-    // A missing key becomes a new binding: it must be a legal name and must
-    // not clash with a name the pattern already binds (`{ a: b }` + `b`).
-    const boundNames = collectBoundNames(pattern);
-    if (
-      missingKeys.some((key) => !isValidBindingName(key) || boundNames.has(key))
-    ) {
-      return null;
-    }
-
-    for (const key of missingKeys) {
-      propertyTexts.push(`${key} = ${defaultProps[key]}`);
-    }
+  // The component does not destructure this prop, so whatever reads it is elsewhere:
+  // the rest element, or a parent looking at `child.props`. A new binding would not
+  // reach either, and could shadow a name the component's body uses.
+  if (missingKeys.size > 0) {
+    return null;
   }
 
   return `{ ${propertyTexts.join(", ")} }`;
+}
+
+// The range of `{ ... }` alone. TypeScript parsers include the type annotation
+// in the pattern's own range.
+function getBracesRange(
+  pattern: ESTree.ObjectPattern,
+  sourceCode: SourceCode,
+): [number, number] {
+  const closingBrace = sourceCode.getTokenAfter(
+    pattern.properties[pattern.properties.length - 1] ?? sourceCode.getFirstToken(pattern)!,
+    { filter: (token) => token.value === "}" },
+  )!;
+  return [pattern.range![0], closingBrace.range[1]];
 }
 
 const rule: PluginRule = {
@@ -310,6 +350,7 @@ const rule: PluginRule = {
 
         if (
           left.type !== "MemberExpression" ||
+          left.computed ||
           left.property.type !== "Identifier" ||
           left.property.name !== "defaultProps" ||
           left.object.type !== "Identifier" ||
@@ -346,6 +387,23 @@ const rule: PluginRule = {
               return null;
             }
 
+            // Only a statement of its own can be removed, and only one that runs
+            // whenever the component is defined can become a default.
+            const statement = node.parent;
+
+            if (
+              statement.type !== "ExpressionStatement" ||
+              statement.parent !== getEnclosingBlock(componentNode) ||
+              !keepsMeaning(
+                defaultProps,
+                componentNode,
+                getScope(context, node),
+                sourceCode,
+              )
+            ) {
+              return null;
+            }
+
             const paramsText = buildObjectPatternText(
               param,
               defaultProps,
@@ -356,12 +414,9 @@ const rule: PluginRule = {
               return null;
             }
 
-            const targetNode =
-              node.parent.type === "ExpressionStatement" ? node.parent : node;
-
             return [
-              fixer.replaceText(param, paramsText),
-              fixer.remove(targetNode),
+              fixer.replaceTextRange(getBracesRange(param, sourceCode), paramsText),
+              fixer.remove(statement),
             ];
           },
         });

@@ -53,7 +53,7 @@ Then configure the rules you want to use under the rules section.
 
 ## Supported Rules
 
-- `no-default-props`: Move `defaultProps` to default parameters in the destructured props. Fixable by ESLint. A default already written in the pattern is replaced by the `defaultProps` value, which is the one React 18 used. The rule reports without a fix when the move would change behavior or produce invalid code: a key missing from a pattern that has a `...rest` element (the rest object would lose it), or a missing key that is a reserved word or clashes with a name the pattern already binds.
+- `no-default-props`: Move `defaultProps` to default parameters in the destructured props. Fixable by ESLint. A default already written in the pattern is replaced by the `defaultProps` value, which is the one React 18 used. The rule reports without a fix when it cannot make the move safely: a default for a prop the component does not destructure, a method (`onClick() {}`), a value that would read one of the component's own parameters, or an assignment that is not a statement next to the component. Parameter defaults are evaluated on every render, so a moved object, array or function is a new value each time; hoist it to a constant if an effect or a memoized child depends on it.
 - `no-prop-types`: Avoid using `propTypes` as they are now ignored in React 19.
 - `no-legacy-context`: Disallow the use of legacy context APIs in React class components.
 - `no-string-refs`: Disallow the use of string refs in React components.
@@ -78,16 +78,15 @@ The plugin is written in TypeScript under `src/` and compiled to CommonJS in `di
 $ npm install
 $ npm run build      # compile src/ to dist/
 $ npm run typecheck  # type-check src/ and tests/
-$ npm test           # build, type-check, then run tests/tests.mts against dist/
-$ npm run test:models  # model-check the autofixes and API detection with TLA-ts
+$ npm test           # build, type-check, then run the tests against dist/
 ```
 
 The tests run with Node's built-in TypeScript support, so Node 22.18 or later is needed to develop. The published plugin itself has no such requirement.
 
-`tests/models/` holds [TLA-ts](https://tla-ts.com) models. Each one drives the compiled rules in `dist/` with a mock ESLint context and checks a property across every input within small bounds:
+`tests/tests.mts` checks each rule on chosen examples. `tests/exhaustive.mts` checks a property on every input within small bounds, using ESLint's own parser and fixer:
 
-- `no-default-props.tla.ts` and `no-default-props-reserved.tla.ts`: the autofix keeps every prop value the component sees, and never produces duplicate or reserved-word bindings.
-- `removed-api-coverage.tla.ts`: the removed-API rules report a removed export exactly once however it is reached, and never report a supported one.
-- `test-utils-act.tla.ts`: the `act` import rewrite keeps every binding and its quote style.
+- The `defaultProps` fix never changes what a component returns. The test runs the component before and after the fix with each combination of props.
+- The removed-API rules report a removed export once, and never a supported one, for each import and access form they cover.
+- The `act` import fix keeps every binding and the quote style.
 
-A run takes about a minute. The models are not type-checked or published.
+These are tests over bounded inputs, not a proof. The `defaultProps` check compares values, not object identity.

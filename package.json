@@ -22,8 +22,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "npm run build && npm run typecheck && node tests/tests.mts",
-    "test:models": "npm run build && tla tests/models/*.tla.ts -noTE",
+    "test": "npm run build && npm run typecheck && node tests/tests.mts && node tests/exhaustive.mts",
     "prepack": "npm run build"
   },
   "peerDependencies": {
@@ -40,7 +39,6 @@
     "@types/estree-jsx": "^1.0.5",
     "@types/node": "^24.19.5",
     "eslint": "^10.6.0",
-    "tla": "0.0.22",
     "typescript": "^7.0.2"
   }
 }
