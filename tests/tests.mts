@@ -436,6 +436,63 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       output: null,
     },
 
+    // --- a destructured component is not the object it comes from ---
+    {
+      code: `const Menu = ({ a }) => a; Menu.Item = ({ a }) => a; const { Item } = Menu; Item.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const Menu = ({ a }) => a; const { Item: Row = Menu } = Menu; const Alias = Row; Alias.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // `Menu` being a class says nothing about `Item`
+      code: `class Menu {} const { Item } = Menu; Item.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+
+    // --- defaultProps the rest of the file still uses must stay ---
+    ...[
+      `class D extends X {} D.defaultProps = { ...C.defaultProps, b: 2 };`,
+      `Other.defaultProps = C.defaultProps;`,
+      `const saved = C["defaultProps"];`,
+      `const { defaultProps } = C;`,
+      `const { defaultProps: saved = {} } = C;`,
+      `const D = C; use(D.defaultProps);`,
+      `const D = C; const E = D; const { defaultProps } = E;`,
+      `function read() { return C.defaultProps.a; }`,
+      `C.defaultProps.a = 2;`,
+    ].map((use) => ({
+      code: `const C = ({ a }) => a; C.defaultProps = { a: 1 }; ${use}`,
+      errors: 1,
+      output: null,
+    })),
+    {
+      code: `const C = ({ a }) => C.defaultProps.a; C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `function C({ a }) { return a; } const D = C; D.defaultProps = { a: 1 }; use(C.defaultProps);`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // the second assignment replaces the first, so neither can move alone
+      code: `const C = ({ a, b }) => a; C.defaultProps = { a: 1 }; C.defaultProps = { b: 2 };`,
+      errors: 2,
+      output: null,
+    },
+    {
+      // other statics, and another component's defaultProps, do not matter
+      code: `const C = ({ a }) => a; C.defaultProps = { a: 1 }; C.displayName = 'C'; use(D.defaultProps); { const C = D; use(C.defaultProps); }`,
+      errors: 1,
+      output: `const C = ({ a = 1 }) => a;  C.displayName = 'C'; use(D.defaultProps); { const C = D; use(C.defaultProps); }`,
+    },
+
     // --- dynamic bindings (`this`, `new.target`) on non-arrow components ---
     {
       code: `function make() { function C({ a }) { return a; } C.defaultProps = { a: this }; return C; }`,

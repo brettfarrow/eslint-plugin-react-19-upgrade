@@ -4,6 +4,7 @@ import type { Rule, Scope, SourceCode } from "eslint";
 import type * as ESTree from "estree";
 import type { PluginRule } from "./utils/compat";
 import { getScope, getSourceCode, parentOf } from "./utils/compat";
+import { forEachNamespaceUse } from "./utils/module-usage";
 
 type ObjectPatternProperty = ESTree.ObjectPattern["properties"][number];
 
@@ -26,13 +27,20 @@ function findVariable(
   return null;
 }
 
-// The node that defines the component `identifierName` refers to, following
-// `const A = B` chains in each alias's own scope.
-function getComponentNode(
+interface Component {
+  // The function, class or other expression that is the component.
+  node: ESTree.Node;
+  // The declaration that first names it.
+  declaration: ESTree.Node;
+}
+
+// The component `identifierName` refers to, following `const A = B` chains in
+// each alias's own scope.
+function getComponent(
   scope: Scope.Scope | null,
   identifierName: string,
   seen: Set<Scope.Variable> = new Set(),
-): ESTree.Node | null {
+): Component | null {
   const variable = findVariable(scope, identifierName);
 
   if (!variable || seen.has(variable)) {
@@ -41,25 +49,41 @@ function getComponentNode(
 
   seen.add(variable);
 
-  const definitionNode = variable.defs[0]?.node as ESTree.Node | undefined;
+  const declaration = variable.defs[0]?.node as ESTree.Node | undefined;
 
-  if (!definitionNode) {
+  if (!declaration) {
     return null;
   }
 
-  if (definitionNode.type === "VariableDeclarator") {
-    if (!definitionNode.init) {
+  if (declaration.type === "VariableDeclarator") {
+    // `const { Item } = Menu` names a part of `Menu`, not `Menu` itself.
+    if (!declaration.init || declaration.id.type !== "Identifier") {
       return null;
     }
 
-    if (definitionNode.init.type === "Identifier") {
-      return getComponentNode(variable.scope, definitionNode.init.name, seen);
+    if (declaration.init.type === "Identifier") {
+      return getComponent(variable.scope, declaration.init.name, seen);
     }
 
-    return definitionNode.init;
+    return { node: declaration.init, declaration };
   }
 
-  return definitionNode;
+  return { node: declaration, declaration };
+}
+
+// Whether the file uses the component's defaultProps anywhere but in
+// `assignment`, under any of its names: `{ ...C.defaultProps }` would lose what
+// the fix moves away, and a second assignment would replace it.
+function usesDefaultPropsElsewhere(
+  context: Rule.RuleContext,
+  declaration: ESTree.Node,
+  assignment: ESTree.AssignmentExpression,
+): boolean {
+  let found = false;
+  forEachNamespaceUse(context, declaration, (use, name) => {
+    if (name === "defaultProps" && use !== assignment.left) found = true;
+  });
+  return found;
 }
 
 type FunctionNode =
@@ -424,10 +448,8 @@ const rule: PluginRule = {
         const componentName = left.object.name;
         const sourceCode = getSourceCode(context);
         const defaultProps = getDefaultPropsMap(right, sourceCode);
-        const componentNode = getComponentNode(
-          getScope(context, node),
-          componentName,
-        );
+        const component = getComponent(getScope(context, node), componentName);
+        const componentNode = component?.node ?? null;
 
         if (isClassComponentNode(componentNode)) {
           return;
@@ -438,7 +460,12 @@ const rule: PluginRule = {
           messageId: "defaultPropsDisallowed",
           data: { name: componentName },
           fix(fixer) {
-            if (!defaultProps || !isFunctionComponentNode(componentNode)) {
+            if (
+              !defaultProps ||
+              !component ||
+              !isFunctionComponentNode(componentNode) ||
+              usesDefaultPropsElsewhere(context, component.declaration, node)
+            ) {
               return null;
             }
 
