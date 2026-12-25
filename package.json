@@ -2,7 +2,8 @@
   "name": "eslint-plugin-react-19-upgrade",
   "version": "1.11.0",
   "description": "An ESLint plugin to identify and fix breaking changes when upgrading React 18 to React 19",
-  "main": "index.js",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "author": "Brett Farrow",
   "repository": {
     "type": "git",
@@ -14,13 +15,15 @@
   "homepage": "https://github.com/brettfarrow/eslint-plugin-react-19-upgrade",
   "license": "MIT",
   "files": [
-    "index.js",
-    "rules/",
+    "dist/",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node tests/tests.js"
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "npm run build && npm run typecheck && node tests/tests.mts && node tests/exhaustive.mts",
+    "prepack": "npm run build"
   },
   "peerDependencies": {
     "eslint": ">=7.0.0"
@@ -32,6 +35,10 @@
   ],
   "devDependencies": {
     "@babel/eslint-parser": "^8.0.1",
-    "eslint": "^10.6.0"
+    "@types/estree": "^1.0.11",
+    "@types/estree-jsx": "^1.0.5",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.6.0",
+    "typescript": "^7.0.2"
   }
 }

@@ -1,29 +1,35 @@
-const assert = require("assert");
-const { RuleTester } = require("eslint");
-const babelParser = require("@babel/eslint-parser");
+import assert from "node:assert";
+import babelParser from "@babel/eslint-parser";
+import type { Rule } from "eslint";
+import { RuleTester } from "eslint";
 
-const plugin = require("../index.js");
-const ruleNoDefaultProps = require("../rules/no-default-props");
-const ruleNoPropTypes = require("../rules/no-prop-types");
-const ruleNoLegacyContext = require("../rules/no-legacy-context");
-const ruleNoStringRefs = require("../rules/no-string-refs");
-const ruleNoFactories = require("../rules/no-factories");
-const ruleNoLegacyReactDom = require("../rules/no-legacy-react-dom");
-const ruleNoLegacyReactDomServer = require("../rules/no-legacy-react-dom-server");
-const ruleNoLegacyTestUtilsAct = require("../rules/no-legacy-test-utils-act");
-const ruleNoLegacyTestUtils = require("../rules/no-legacy-test-utils");
-const ruleNoLegacyReactIs = require("../rules/no-legacy-react-is");
-const ruleNoShallowRenderer = require("../rules/no-shallow-renderer");
-const ruleNoImplicitRefCallbackReturn = require("../rules/no-implicit-ref-callback-return");
+import plugin from "../dist/index.js";
+import ruleNoDefaultProps from "../dist/rules/no-default-props.js";
+import ruleNoPropTypes from "../dist/rules/no-prop-types.js";
+import ruleNoLegacyContext from "../dist/rules/no-legacy-context.js";
+import ruleNoStringRefs from "../dist/rules/no-string-refs.js";
+import ruleNoFactories from "../dist/rules/no-factories.js";
+import ruleNoLegacyReactDom from "../dist/rules/no-legacy-react-dom.js";
+import ruleNoLegacyReactDomServer from "../dist/rules/no-legacy-react-dom-server.js";
+import ruleNoLegacyTestUtilsAct from "../dist/rules/no-legacy-test-utils-act.js";
+import ruleNoLegacyTestUtils from "../dist/rules/no-legacy-test-utils.js";
+import ruleNoLegacyReactIs from "../dist/rules/no-legacy-react-is.js";
+import ruleNoShallowRenderer from "../dist/rules/no-shallow-renderer.js";
+import ruleNoImplicitRefCallbackReturn from "../dist/rules/no-implicit-ref-callback-return.js";
 
 // --- minimal describe/it harness (mirrors prior style, prints a tree) ---
 
-const stats = { passed: 0, failed: 0 };
-let currentSuite = null;
+interface Suite {
+  text: string;
+  depth: number;
+}
 
-function describe(text, method) {
+const stats = { passed: 0, failed: 0 };
+let currentSuite: Suite | null = null;
+
+function describe(text: string, method: () => void): void {
   const parent = currentSuite;
-  const suite = { text, depth: parent ? parent.depth + 1 : 0 };
+  const suite: Suite = { text, depth: parent ? parent.depth + 1 : 0 };
   currentSuite = suite;
   const indent = "  ".repeat(suite.depth);
   console.log(`${indent}${text}`);
@@ -34,14 +40,15 @@ function describe(text, method) {
   }
 }
 
-function it(text, method) {
+function it(text: string, method: () => void): void {
   const indent = "  ".repeat((currentSuite ? currentSuite.depth : 0) + 1);
   const label = text.length > 80 ? `${text.slice(0, 77)}...` : text;
   try {
     method();
     stats.passed += 1;
     console.log(`${indent}\u2713 ${label}`);
-  } catch (err) {
+  } catch (error) {
+    const err = error as Error;
     stats.failed += 1;
     console.log(`${indent}\u2717 ${label}`);
     console.log(`${indent}  ${err.message.split("\n").join(`\n${indent}  `)}`);
@@ -107,7 +114,7 @@ describe("plugin api surface", () => {
     for (const [name, rule] of Object.entries(plugin.rules)) {
       assert.ok(rule.meta, `${name}.meta`);
       assert.ok(
-        ["problem", "suggestion", "layout"].includes(rule.meta.type),
+        ["problem", "suggestion", "layout"].includes(rule.meta.type ?? ""),
         `${name}.meta.type is valid`,
       );
       assert.ok(rule.meta.docs && typeof rule.meta.docs.url === "string", `${name}.docs.url`);
@@ -119,7 +126,7 @@ describe("plugin api surface", () => {
 
   it("every message template is a non-empty string", () => {
     for (const [name, rule] of Object.entries(plugin.rules)) {
-      for (const [id, tpl] of Object.entries(rule.meta.messages)) {
+      for (const [id, tpl] of Object.entries(rule.meta.messages ?? {})) {
         assert.strictEqual(typeof tpl, "string", `${name}.${id}`);
         assert.ok(tpl.length > 0, `${name}.${id} not empty`);
       }
@@ -136,7 +143,7 @@ describe("plugin api surface", () => {
       getScope: () => ({ variables: [], upper: null }),
     };
     for (const [name, rule] of Object.entries(plugin.rules)) {
-      const visitors = rule.create(fakeContext);
+      const visitors = rule.create(fakeContext as unknown as Rule.RuleContext);
       assert.ok(visitors && typeof visitors === "object", `${name}.create returns object`);
       for (const fn of Object.values(visitors)) {
         assert.strictEqual(typeof fn, "function", `${name} visitor is function`);
@@ -170,12 +177,21 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
         render() { return null; }
       }
     `,
+    `
+      class C extends React.Component {}
+      const D = C;
+      {
+        const C = ({ x }) => <span>{x}</span>;
+        D.defaultProps = { x: 1 };
+      }
+    `,
 
     // assignment shapes the rule deliberately ignores
     `foo.bar.defaultProps = { a: 1 };`,          // object not an Identifier
     `Component.propTypes = { a: 1 };`,            // different property name
     `Component.defaultProps = otherDefaults;`,    // right is not ObjectExpression
     `Component["defaultProps"] = { a: 1 };`,      // computed member
+    `Component[defaultProps] = { a: 1 };`,        // some other property
   ],
   invalid: [
     // --- simple arrow FC, single key, destructured + shorthand ---
@@ -237,11 +253,11 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       errors: 1,
       output: `const C = ({ a = 1, b = 2 }) => <div>{a}{b}</div>; `,
     },
-    // key in defaults but not in destructure — appended to destructure
+    // key in defaults but not in destructure — reports, but no fix
     {
       code: `const C = ({ a }) => <div />; C.defaultProps = { a: 1, b: 2 };`,
       errors: 1,
-      output: `const C = ({ a = 1, b = 2 }) => <div />; `,
+      output: null,
     },
     // key in destructure but not in defaults — left untouched
     {
@@ -250,11 +266,66 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       output: `const C = ({ a = 1, b }) => <div />; `,
     },
 
-    // --- preservation of existing defaults ---
+    // --- existing pattern defaults: defaultProps won in React 18 ---
     {
-      code: `const C = ({ a = 'keep' }) => <div />; C.defaultProps = { a: 'ignored' };`,
+      code: `const C = ({ a = 'pattern' }) => <div />; C.defaultProps = { a: 'defaultProps' };`,
       errors: 1,
-      output: `const C = ({ a = 'keep' }) => <div />; `,
+      output: `const C = ({ a = 'defaultProps' }) => <div />; `,
+    },
+    {
+      code: `const C = ({ a: x = 'pattern' }) => <div />; C.defaultProps = { a: 'defaultProps' };`,
+      errors: 1,
+      output: `const C = ({ a: x = 'defaultProps' }) => <div />; `,
+    },
+    // unless defaultProps can evaluate to undefined (React 18 fell through to pattern default)
+    {
+      code: `const C = ({ a = 'pattern' }) => <div />; C.defaultProps = { a: undefined };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a = 'pattern' }) => <div />; C.defaultProps = { a: void 0 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const maybe = undefined; const C = ({ a = 'pattern' }) => <div />; C.defaultProps = { a: maybe };`,
+      errors: 1,
+      output: null,
+    },
+
+    // --- rest element: a missing key would leave the rest object ---
+    {
+      code: `const C = ({ a, ...rest }) => <div {...rest} />; C.defaultProps = { b: 2 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a, ...rest }) => <div {...rest} />; C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: `const C = ({ a = 1, ...rest }) => <div {...rest} />; `,
+    },
+
+    // --- keys the pattern does not name are never added to it ---
+    {
+      code: `const C = ({ a: b }) => <div>{b}</div>; C.defaultProps = { b: 2 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a: { b } }) => <div>{b}</div>; C.defaultProps = { b: 2 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <label>{a}</label>; C.defaultProps = { class: 'x' };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a, class: cls }) => <label className={cls}>{a}</label>; C.defaultProps = { class: 'x' };`,
+      errors: 1,
+      output: `const C = ({ a, class: cls = 'x' }) => <label className={cls}>{a}</label>; `,
     },
 
     // --- complex default expressions ---
@@ -276,11 +347,235 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       output: null,
     },
 
+    // --- values that cannot be written as a parameter default ---
+    {
+      code: `const C = ({ onClick }) => <a onClick={onClick} />; C.defaultProps = { onClick() {} };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <div />; C.defaultProps = { a: await load() };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ load }) => <div />; C.defaultProps = { load: async () => { await x(); } };`,
+      errors: 1,
+      output: `const C = ({ load = async () => { await x(); } }) => <div />; `,
+    },
+    {
+      code: `const C = ({ a }) => <div />; C.defaultProps = { a: (1, 2) };`,
+      errors: 1,
+      output: `const C = ({ a = (1, 2) }) => <div />; `,
+    },
+
+    // --- only a statement next to the component can be removed ---
+    {
+      code: `const C = ({ a }) => <i />; const D = ({ a }) => <b />; C.defaultProps = D.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <div />; if (x) C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <div />; if (x) { C.defaultProps = { a: 1 }; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => <div />; const d = (C.defaultProps = { a: 1 });`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `export default function C({ a }) { return <div />; } C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: `export default function C({ a = 1 }) { return <div />; } `,
+    },
+    {
+      code: `function make() { const C = ({ a }) => <div />; C.defaultProps = { a: 1 }; return C; }`,
+      errors: 1,
+      output: `function make() { const C = ({ a = 1 }) => <div />;  return C; }`,
+    },
+
+    // --- names in a default must not be captured by the component ---
+    {
+      code: `const name = 'x'; const C = ({ name, label }) => <div />; C.defaultProps = { label: name };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const size = 1; const C = ({ size }) => <div />; C.defaultProps = { size };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ Icon, fallback }) => <div />; C.defaultProps = { fallback: <Icon /> };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = function Named({ a }) { return <div />; }; C.defaultProps = { a: Named };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // property names and the default's own variables are not references
+      code: `const C = ({ color, style, map }) => <div />; C.defaultProps = { style: { color: x.color }, map: (color) => color };`,
+      errors: 1,
+      output: `const C = ({ color, style = { color: x.color }, map = (color) => color }) => <div />; `,
+    },
+
+    // --- alias chains resolve in each alias's own scope ---
+    {
+      code: `const C = ({ a }) => <div>{a}</div>; const D = C; { const C = ({ x }) => <span>{x}</span>; D.defaultProps = { x: 1 }; }`,
+      errors: 1,
+      output: null,
+    },
+
+    // --- a destructured component is not the object it comes from ---
+    {
+      code: `const Menu = ({ a }) => a; Menu.Item = ({ a }) => a; const { Item } = Menu; Item.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const Menu = ({ a }) => a; const { Item: Row = Menu } = Menu; const Alias = Row; Alias.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // `Menu` being a class says nothing about `Item`
+      code: `class Menu {} const { Item } = Menu; Item.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+
+    // --- defaultProps the rest of the file still uses must stay ---
+    ...[
+      `class D extends X {} D.defaultProps = { ...C.defaultProps, b: 2 };`,
+      `Other.defaultProps = C.defaultProps;`,
+      `const saved = C["defaultProps"];`,
+      `const { defaultProps } = C;`,
+      `const { defaultProps: saved = {} } = C;`,
+      `const D = C; use(D.defaultProps);`,
+      `const D = C; const E = D; const { defaultProps } = E;`,
+      `function read() { return C.defaultProps.a; }`,
+      `C.defaultProps.a = 2;`,
+    ].map((use) => ({
+      code: `const C = ({ a }) => a; C.defaultProps = { a: 1 }; ${use}`,
+      errors: 1,
+      output: null,
+    })),
+    {
+      code: `const C = ({ a }) => C.defaultProps.a; C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `function C({ a }) { return a; } const D = C; D.defaultProps = { a: 1 }; use(C.defaultProps);`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // the second assignment replaces the first, so neither can move alone
+      code: `const C = ({ a, b }) => a; C.defaultProps = { a: 1 }; C.defaultProps = { b: 2 };`,
+      errors: 2,
+      output: null,
+    },
+    {
+      // other statics, and another component's defaultProps, do not matter
+      code: `const C = ({ a }) => a; C.defaultProps = { a: 1 }; C.displayName = 'C'; use(D.defaultProps); { const C = D; use(C.defaultProps); }`,
+      errors: 1,
+      output: `const C = ({ a = 1 }) => a;  C.displayName = 'C'; use(D.defaultProps); { const C = D; use(C.defaultProps); }`,
+    },
+
+    // --- dynamic bindings (`this`, `new.target`) on non-arrow components ---
+    {
+      code: `function make() { function C({ a }) { return a; } C.defaultProps = { a: this }; return C; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `function make() { function C({ onClick }) { return onClick(); } C.defaultProps = { onClick: () => this.x }; return C; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `function make() { function C({ a }) { return a; } C.defaultProps = { a: new.target }; return C; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // arrow components inherit `this` from the enclosing scope
+      code: `function make() { const C = ({ a }) => a; C.defaultProps = { a: this }; return C; }`,
+      errors: 1,
+      output: `function make() { const C = ({ a = this }) => a;  return C; }`,
+    },
+    {
+      // inner regular function binds its own `this`
+      code: `function make() { function C({ onClick }) { return onClick; } C.defaultProps = { onClick: function () { return this; } }; return C; }`,
+      errors: 1,
+      output: `function make() { function C({ onClick = function () { return this; } }) { return onClick; }  return C; }`,
+    },
+
+    // --- a new binding would shadow a name or clash with one ---
+    {
+      code: `import { size } from './tokens'; const C = ({ a }) => <div w={size} />; C.defaultProps = { size: 2 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => { const size = a; return <div w={size} />; }; C.defaultProps = { size: 2 };`,
+      errors: 1,
+      output: null,
+    },
+
     // --- empty defaults — reports, fix collapses the assignment ---
     {
       code: `const C = ({ a }) => <div />; C.defaultProps = {};`,
       errors: 1,
       output: `const C = ({ a }) => <div />; `,
+    },
+  ],
+});
+
+// The same rule on TypeScript source, where the parser counts the annotation as
+// part of the destructuring pattern.
+const typescriptTester = new RuleTester({
+  languageOptions: {
+    parser: babelParser,
+    parserOptions: {
+      requireConfigFile: false,
+      babelOptions: {
+        babelrc: false,
+        configFile: false,
+        parserOpts: { plugins: ["jsx", "typescript"] },
+      },
+    },
+  },
+});
+
+typescriptTester.run("no-default-props (TypeScript)", ruleNoDefaultProps, {
+  valid: [],
+  invalid: [
+    {
+      code: `const C = ({ a }: Props) => <div />; C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: `const C = ({ a = 1 }: Props) => <div />; `,
+    },
+    {
+      code: `function C({ a, ...rest }: { a?: { b: number } }) { return <div />; } C.defaultProps = { a: { b: 1 } };`,
+      errors: 1,
+      output: `function C({ a = { b: 1 }, ...rest }: { a?: { b: number } }) { return <div />; } `,
+    },
+    {
+      code: `const C = ({}: Props) => <div />; C.defaultProps = {};`,
+      errors: 1,
+      output: `const C = ({  }: Props) => <div />; `,
     },
   ],
 });
@@ -635,6 +930,13 @@ ruleTester.run("no-factories", ruleNoFactories, {
 
 ruleTester.run("no-legacy-react-dom", ruleNoLegacyReactDom, {
   valid: [
+    // names inherited from Object.prototype are not removed APIs
+    `import ReactDOM from 'react-dom'; ReactDOM.toString(); ReactDOM.hasOwnProperty('x');`,
+    `const { constructor } = require('react-dom');`,
+    `import { toString } from 'react-dom';`,
+    // dynamic member and still-supported destructured names
+    `import * as ReactDOM from 'react-dom'; ReactDOM[name](el);`,
+    `import * as ReactDOM from 'react-dom'; const { createPortal } = ReactDOM;`,
     // surviving react-dom APIs
     `import ReactDOM from 'react-dom'; ReactDOM.flushSync(() => {});`,
     `import { createPortal } from 'react-dom'; createPortal(child, container);`,
@@ -651,6 +953,54 @@ ruleTester.run("no-legacy-react-dom", ruleNoLegacyReactDom, {
     `import ReactDOM from 'react-dom'; function useLocal(ReactDOM) { ReactDOM.render(<App />, root); }`,
   ],
   invalid: [
+    // destructured from a namespace or default import
+    {
+      code: `import * as ReactDOM from 'react-dom'; const { render } = ReactDOM; render(<App />, root);`,
+      errors: [{ messageId: "noRender" }],
+    },
+    {
+      code: `import ReactDOM from 'react-dom'; const { hydrate: h, createPortal } = ReactDOM;`,
+      errors: [{ messageId: "noHydrate" }],
+    },
+    // computed member with a static name
+    {
+      code: `import * as ReactDOM from 'react-dom'; ReactDOM['render'](<App />, root);`,
+      errors: [{ messageId: "noRender" }],
+    },
+    {
+      code: "import ReactDOM from 'react-dom'; ReactDOM[`findDOMNode`](this);",
+      errors: [{ messageId: "noFindDOMNode" }],
+    },
+    {
+      code: `require('react-dom')['render'](<App />, root);`,
+      errors: [{ messageId: "noRender" }],
+    },
+    {
+      code: `const { ['render']: r } = require('react-dom');`,
+      errors: [{ messageId: "noRender" }],
+    },
+    {
+      code: "const { [`render`]: r } = require('react-dom');",
+      errors: [{ messageId: "noRender" }],
+    },
+    {
+      code: "import * as ReactDOM from 'react-dom'; const { [`render`]: r } = ReactDOM;",
+      errors: [{ messageId: "noRender" }],
+    },
+    // aliases of the namespace, including chains and require bindings
+    {
+      code: `import ReactDOM from 'react-dom'; const RD = ReactDOM; RD.render(<App />, root);`,
+      errors: [{ messageId: "noRender" }],
+    },
+    {
+      code: `const ReactDOM = require('react-dom'); const A = ReactDOM; const B = A; const { unmountComponentAtNode } = B;`,
+      errors: [{ messageId: "noUnmountComponentAtNode" }],
+    },
+    // string-named import
+    {
+      code: `import { 'render' as r } from 'react-dom'; r(<App />, root);`,
+      errors: [{ messageId: "noRender" }],
+    },
     {
       code: `import ReactDOM from 'react-dom'; ReactDOM.render(<App />, root);`,
       errors: [{ messageId: "noRender" }],
@@ -767,6 +1117,8 @@ ruleTester.run("no-legacy-react-dom", ruleNoLegacyReactDom, {
 
 ruleTester.run("no-legacy-react-dom-server", ruleNoLegacyReactDomServer, {
   valid: [
+    `import ReactDOMServer from 'react-dom/server'; ReactDOMServer.toString();`,
+    `import { hasOwnProperty } from 'react-dom/server';`,
     // surviving exports
     `import { renderToString } from 'react-dom/server'; renderToString(<App />);`,
     `import { renderToStaticMarkup } from 'react-dom/server'; renderToStaticMarkup(<App />);`,
@@ -780,6 +1132,18 @@ ruleTester.run("no-legacy-react-dom-server", ruleNoLegacyReactDomServer, {
     `import Server from 'react-dom/server'; function useLocal(Server) { Server.renderToNodeStream(<App />); }`,
   ],
   invalid: [
+    {
+      code: `import * as Server from 'react-dom/server'; const { renderToNodeStream } = Server;`,
+      errors: [{ messageId: "noRenderToNodeStream" }],
+    },
+    {
+      code: `const Server = require('react-dom/server'); const S = Server; S['renderToStaticNodeStream'](el);`,
+      errors: [{ messageId: "noRenderToStaticNodeStream" }],
+    },
+    {
+      code: `import { 'renderToNodeStream' as r } from 'react-dom/server';`,
+      errors: [{ messageId: "noRenderToNodeStream" }],
+    },
     {
       code: `import { renderToNodeStream } from 'react-dom/server'; renderToNodeStream(<App />);`,
       errors: [{ messageId: "noRenderToNodeStream" }],
@@ -841,6 +1205,7 @@ ruleTester.run("no-legacy-react-dom-server", ruleNoLegacyReactDomServer, {
 
 ruleTester.run("no-legacy-test-utils-act", ruleNoLegacyTestUtilsAct, {
   valid: [
+    `import * as TestUtils from 'react-dom/test-utils'; const { Simulate } = TestUtils;`,
     // correct R19 import
     `import { act } from 'react'; act(() => {});`,
     // unrelated test-utils export still legal (narrow rule; see no-legacy-test-utils)
@@ -854,6 +1219,18 @@ ruleTester.run("no-legacy-test-utils-act", ruleNoLegacyTestUtilsAct, {
     `import TestUtils from 'react-dom/test-utils'; function useLocal(TestUtils) { TestUtils.act(() => {}); }`,
   ],
   invalid: [
+    {
+      code: `import * as TestUtils from 'react-dom/test-utils'; const { act } = TestUtils;`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+    },
+    {
+      code: `import TestUtils from 'react-dom/test-utils'; const T = TestUtils; T['act'](() => {});`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+    },
+    {
+      code: `require('react-dom/test-utils')['act'](() => {});`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+    },
     // simple named import — fixable
     {
       code: `import { act } from 'react-dom/test-utils'; act(() => {});`,
@@ -937,6 +1314,14 @@ ruleTester.run("no-legacy-test-utils", ruleNoLegacyTestUtils, {
     `const act = (fn) => fn(); act(() => {});`,
   ],
   invalid: [
+    {
+      code: `require('react-dom/test-utils')['act'](() => {});`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+    },
+    {
+      code: `require('react-dom/test-utils')['Simulate'].click(el);`,
+      errors: [{ messageId: "noTestUtilsRemoved", data: { name: "Simulate" } }],
+    },
     // simple named import — fixable
     {
       code: `import { act } from 'react-dom/test-utils'; act(() => {});`,
@@ -1027,6 +1412,76 @@ ruleTester.run("no-legacy-test-utils", ruleNoLegacyTestUtils, {
         { messageId: "noTestUtilsRemoved", data: { name: "renderIntoDocument" } },
       ],
     },
+    // bare, rest, empty, and dynamic require forms
+    {
+      code: `require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `const { ...rest } = require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `const { [key]: x } = require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `const {} = require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `require('react-dom/test-utils')[key]();`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `use(require('react-dom/test-utils'));`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+  ],
+});
+
+typescriptTester.run("no-legacy-test-utils-act (TypeScript)", ruleNoLegacyTestUtilsAct, {
+  valid: [],
+  invalid: [
+    {
+      code: `import type { act } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import type { act } from 'react';`,
+    },
+    {
+      code: `import type { act, Simulate } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import type { act } from 'react';\nimport type { Simulate } from 'react-dom/test-utils';`,
+    },
+    {
+      code: `import { type act, Simulate } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import { type act } from 'react';\nimport { Simulate } from 'react-dom/test-utils';`,
+    },
+    {
+      code: `import { act, type Simulate } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import { act } from 'react';\nimport { type Simulate } from 'react-dom/test-utils';`,
+    },
+  ],
+});
+
+typescriptTester.run("no-legacy-test-utils (TypeScript)", ruleNoLegacyTestUtils, {
+  valid: [],
+  invalid: [
+    {
+      code: `import type { act } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import type { act } from 'react';`,
+    },
+    {
+      code: `import { type act, type Simulate } from 'react-dom/test-utils';`,
+      errors: [
+        { messageId: "noTestUtilsAct" },
+        { messageId: "noTestUtilsRemoved", data: { name: "Simulate" } },
+      ],
+      output: `import { type act } from 'react';\nimport { type Simulate } from 'react-dom/test-utils';`,
+    },
   ],
 });
 
@@ -1036,6 +1491,8 @@ ruleTester.run("no-legacy-test-utils", ruleNoLegacyTestUtils, {
 
 ruleTester.run("no-legacy-react-is", ruleNoLegacyReactIs, {
   valid: [
+    `const { constructor } = require('react-is');`,
+    `import ReactIs from 'react-is'; ReactIs.valueOf();`,
     // surviving react-is APIs
     `import { isElement } from 'react-is'; isElement(x);`,
     `import * as ReactIs from 'react-is'; ReactIs.isFragment(x);`,
@@ -1048,6 +1505,22 @@ ruleTester.run("no-legacy-react-is", ruleNoLegacyReactIs, {
     `import ReactIs from 'react-is'; function useLocal(ReactIs) { ReactIs.isAsyncMode(x); }`,
   ],
   invalid: [
+    {
+      code: `import * as ReactIs from 'react-is'; const { isAsyncMode } = ReactIs;`,
+      errors: [{ messageId: "noIsAsyncMode" }],
+    },
+    {
+      code: `import ReactIs from 'react-is'; const RI = ReactIs; RI['isConcurrentMode'](el);`,
+      errors: [{ messageId: "noIsConcurrentMode" }],
+    },
+    {
+      code: `require('react-is')['isAsyncMode'](el);`,
+      errors: [{ messageId: "noIsAsyncMode" }],
+    },
+    {
+      code: `import { 'isAsyncMode' as a } from 'react-is';`,
+      errors: [{ messageId: "noIsAsyncMode" }],
+    },
     {
       code: `import { isConcurrentMode } from 'react-is'; isConcurrentMode(x);`,
       errors: [{ messageId: "noIsConcurrentMode" }],

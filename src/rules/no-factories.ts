@@ -1,9 +1,21 @@
-function isUppercaseName(name) {
-  return typeof name === "string" && /^[A-Z]/.test(name);
+// src/rules/no-factories.ts
+
+import type * as ESTree from "estree";
+import type { PluginRule } from "./utils/compat";
+import { getDeclaredVariables, parentOf } from "./utils/compat";
+import { isRequireOf } from "./utils/module-usage";
+
+type FunctionNode =
+  | ESTree.FunctionDeclaration
+  | ESTree.FunctionExpression
+  | ESTree.ArrowFunctionExpression;
+
+function isUppercaseName(name: string): boolean {
+  return /^[A-Z]/.test(name);
 }
 
-function getEnclosingFunction(node) {
-  let current = node.parent;
+function getEnclosingFunction(node: ESTree.Node): FunctionNode | null {
+  let current = parentOf(node);
 
   while (current) {
     if (
@@ -14,55 +26,47 @@ function getEnclosingFunction(node) {
       return current;
     }
 
-    current = current.parent;
+    current = parentOf(current);
   }
 
   return null;
 }
 
-function isLikelyReactModuleFactory(node) {
+function isLikelyReactModuleFactory(node: ESTree.Node): boolean {
   const enclosingFunction = getEnclosingFunction(node);
 
   if (!enclosingFunction) {
     return false;
   }
 
-  if (enclosingFunction.id && isUppercaseName(enclosingFunction.id.name)) {
+  if (
+    enclosingFunction.type !== "ArrowFunctionExpression" &&
+    enclosingFunction.id &&
+    isUppercaseName(enclosingFunction.id.name)
+  ) {
     return true;
   }
 
-  if (
-    enclosingFunction.parent &&
-    enclosingFunction.parent.type === "VariableDeclarator" &&
-    enclosingFunction.parent.id.type === "Identifier"
-  ) {
-    return isUppercaseName(enclosingFunction.parent.id.name);
+  const parent = parentOf(enclosingFunction);
+
+  if (parent?.type === "VariableDeclarator" && parent.id.type === "Identifier") {
+    return isUppercaseName(parent.id.name);
   }
 
   return false;
 }
 
-function isRequireReact(node) {
-  return (
-    node &&
-    node.type === "CallExpression" &&
-    node.callee.type === "Identifier" &&
-    node.callee.name === "require" &&
-    node.arguments.length === 1 &&
-    node.arguments[0].type === "Literal" &&
-    node.arguments[0].value === "react"
-  );
-}
-
-function isReactLikeObject(node) {
+function isReactLikeObject(node: ESTree.Node | null | undefined): boolean {
   if (!node) return false;
   if (node.type === "Identifier" && node.name === "React") return true;
-  return isRequireReact(node);
+  return isRequireOf(node, "react");
 }
 
-function isReactCreateFactoryMemberExpression(node) {
+function isReactCreateFactoryMemberExpression(
+  node: ESTree.Node | null | undefined,
+): boolean {
   return (
-    node &&
+    !!node &&
     node.type === "MemberExpression" &&
     !node.computed &&
     isReactLikeObject(node.object) &&
@@ -71,12 +75,15 @@ function isReactCreateFactoryMemberExpression(node) {
   );
 }
 
-function getLocalName(property) {
+function getLocalName(property: ESTree.AssignmentProperty): string | null {
   if (property.value.type === "Identifier") {
     return property.value.name;
   }
 
-  if (property.value.left && property.value.left.type === "Identifier") {
+  if (
+    property.value.type === "AssignmentPattern" &&
+    property.value.left.type === "Identifier"
+  ) {
     return property.value.left.name;
   }
 
@@ -85,8 +92,8 @@ function getLocalName(property) {
 
 // Local names bound to React.createFactory by this declarator, e.g.
 // `const cf = React.createFactory` or `const { createFactory: cf } = React`.
-function getCreateFactoryAliasNames(node) {
-  const names = new Set();
+function getCreateFactoryAliasNames(node: ESTree.VariableDeclarator): Set<string> {
+  const names = new Set<string>();
 
   if (node.id.type === "Identifier") {
     if (isReactCreateFactoryMemberExpression(node.init)) {
@@ -103,7 +110,11 @@ function getCreateFactoryAliasNames(node) {
     if (property.type !== "Property" || property.computed) continue;
 
     const keyName =
-      property.key.type === "Identifier" ? property.key.name : property.key.value;
+      property.key.type === "Identifier"
+        ? property.key.name
+        : property.key.type === "Literal"
+          ? property.key.value
+          : null;
 
     if (keyName === "createFactory") {
       const localName = getLocalName(property);
@@ -114,7 +125,7 @@ function getCreateFactoryAliasNames(node) {
   return names;
 }
 
-module.exports = {
+const rule: PluginRule = {
   meta: {
     type: "problem",
     docs: {
@@ -132,14 +143,6 @@ module.exports = {
     hasSuggestions: true,
   },
   create(context) {
-    const sourceCode = context.sourceCode ?? context.getSourceCode();
-
-    function getDeclaredVariables(node) {
-      return sourceCode.getDeclaredVariables
-        ? sourceCode.getDeclaredVariables(node)
-        : context.getDeclaredVariables(node);
-    }
-
     return {
       ReturnStatement(node) {
         if (
@@ -164,15 +167,19 @@ module.exports = {
         }
       },
       ImportDeclaration(node) {
-        if (node.source.value === "react" && node.specifiers) {
-          node.specifiers.forEach((spec) => {
-            if (spec.imported && spec.imported.name === "createFactory") {
-              context.report({
-                node: spec,
-                messageId: "noCreateFactory",
-              });
-            }
-          });
+        if (node.source.value !== "react") return;
+
+        for (const spec of node.specifiers) {
+          if (
+            spec.type === "ImportSpecifier" &&
+            spec.imported.type === "Identifier" &&
+            spec.imported.name === "createFactory"
+          ) {
+            context.report({
+              node: spec,
+              messageId: "noCreateFactory",
+            });
+          }
         }
       },
       VariableDeclarator(node) {
@@ -181,14 +188,13 @@ module.exports = {
 
         // Report calls through the alias from its references, so ordinary
         // calls elsewhere in the file never need a scope lookup.
-        for (const variable of getDeclaredVariables(node)) {
+        for (const variable of getDeclaredVariables(context, node)) {
           if (!aliasNames.has(variable.name)) continue;
 
-          for (const reference of variable.references) {
-            const { identifier } = reference;
-            const parent = identifier.parent;
+          for (const { identifier } of variable.references) {
+            const parent = parentOf(identifier);
 
-            if (parent && parent.type === "CallExpression" && parent.callee === identifier) {
+            if (parent?.type === "CallExpression" && parent.callee === identifier) {
               context.report({ node: parent, messageId: "noCreateFactory" });
             }
           }
@@ -205,3 +211,5 @@ module.exports = {
     };
   },
 };
+
+export = rule;
