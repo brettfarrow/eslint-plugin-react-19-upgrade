@@ -12,25 +12,40 @@ import { getImportedName } from "./module-usage";
 export const TEST_UTILS_SOURCE = "react-dom/test-utils";
 
 type Specifier = ESTree.ImportDeclaration["specifiers"][number];
+type ImportKind = "value" | "type" | "typeof";
+
+type TypedImportDeclaration = ESTree.ImportDeclaration & {
+  importKind?: ImportKind;
+  attributes?: unknown[];
+  assertions?: unknown[];
+};
+
+type TypedImportSpecifier = ESTree.ImportSpecifier & {
+  importKind?: ImportKind;
+};
 
 export function isActSpecifier(spec: ESTree.ImportSpecifier): boolean {
   return getImportedName(spec) === "act";
 }
 
-function specifierToText(spec: ESTree.ImportSpecifier): string {
+function specifierToText(spec: TypedImportSpecifier): string {
+  const prefix = spec.importKind === "type" ? "type " : "";
   if (spec.local.name === getImportedName(spec)) {
-    return spec.local.name;
+    return `${prefix}${spec.local.name}`;
   }
   // Keep string-literal names quoted: `import { "a-b" as ab }`.
   const imported =
-    spec.imported.type === "Literal" ? spec.imported.raw : spec.imported.name;
-  return `${imported} as ${spec.local.name}`;
+    spec.imported.type === "Literal"
+      ? (spec.imported.raw ?? JSON.stringify(spec.imported.value))
+      : spec.imported.name;
+  return `${prefix}${imported} as ${spec.local.name}`;
 }
 
 function rebuildImport(
   specs: Specifier[],
   source: string,
   quote: string,
+  keyword: string,
 ): string {
   const parts: string[] = [];
   const defaultSpec = specs.find((s) => s.type === "ImportDefaultSpecifier");
@@ -43,23 +58,39 @@ function rebuildImport(
     parts.push(`{ ${named.map(specifierToText).join(", ")} }`);
   }
 
-  return `import ${parts.join(", ")} from ${quote}${source}${quote};`;
+  return `${keyword} ${parts.join(", ")} from ${quote}${source}${quote};`;
 }
 
 export function createActImportFix(
   node: ESTree.ImportDeclaration,
   actSpecs: ESTree.ImportSpecifier[],
   otherSpecs: Specifier[],
-): Rule.ReportFixer {
+): Rule.ReportFixer | undefined {
+  const typedNode = node as TypedImportDeclaration;
+  const hasUnsupportedModifier =
+    typedNode.importKind === "typeof" ||
+    (typedNode.attributes?.length ?? 0) > 0 ||
+    (typedNode.assertions?.length ?? 0) > 0 ||
+    node.specifiers.some(
+      (s) =>
+        s.type === "ImportSpecifier" &&
+        (s as TypedImportSpecifier).importKind === "typeof",
+    );
+
+  if (hasUnsupportedModifier) {
+    return undefined;
+  }
+
   const quote = quoteOf(node.source);
+  const keyword = typedNode.importKind === "type" ? "import type" : "import";
   const actText = actSpecs.map(specifierToText).join(", ");
-  const newReactImport = `import { ${actText} } from ${quote}react${quote};`;
+  const newReactImport = `${keyword} { ${actText} } from ${quote}react${quote};`;
 
   return (fixer) => {
     if (otherSpecs.length === 0) {
       return fixer.replaceText(node, newReactImport);
     }
-    const rebuilt = rebuildImport(otherSpecs, TEST_UTILS_SOURCE, quote);
+    const rebuilt = rebuildImport(otherSpecs, TEST_UTILS_SOURCE, quote, keyword);
     return fixer.replaceText(node, `${newReactImport}\n${rebuilt}`);
   };
 }

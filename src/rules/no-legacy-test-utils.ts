@@ -7,6 +7,7 @@ import {
   isActSpecifier,
 } from "./utils/act-import";
 import type { PluginRule } from "./utils/compat";
+import { parentOf } from "./utils/compat";
 import {
   getImportedName,
   getStaticPatternKeyName,
@@ -88,27 +89,44 @@ const rule: PluginRule = {
         });
       },
 
-      VariableDeclarator(node) {
-        if (!isRequireOf(node.init, SOURCE)) return;
+      CallExpression(node) {
+        if (!isRequireOf(node, SOURCE)) return;
 
-        if (node.id.type === "Identifier") {
-          context.report({ node, messageId: "noTestUtilsModule" });
+        const parent = parentOf(node);
+
+        if (parent?.type === "MemberExpression" && parent.object === node) {
+          const name = getStaticPropertyName(parent);
+          if (name !== null) {
+            reportName(parent, name);
+          } else {
+            context.report({ node: parent, messageId: "noTestUtilsModule" });
+          }
           return;
         }
 
-        if (node.id.type === "ObjectPattern") {
-          for (const property of node.id.properties) {
-            const name = getStaticPatternKeyName(property);
-            if (name !== null) reportName(property, name);
+        if (parent?.type === "VariableDeclarator" && parent.init === node) {
+          if (parent.id.type === "ObjectPattern") {
+            let reported = false;
+            for (const property of parent.id.properties) {
+              const name = getStaticPatternKeyName(property);
+              if (name !== null) {
+                reportName(property, name);
+              } else {
+                context.report({ node: property, messageId: "noTestUtilsModule" });
+              }
+              reported = true;
+            }
+            if (!reported) {
+              context.report({ node: parent, messageId: "noTestUtilsModule" });
+            }
+            return;
           }
+
+          context.report({ node: parent, messageId: "noTestUtilsModule" });
+          return;
         }
-      },
 
-      MemberExpression(node) {
-        if (!isRequireOf(node.object, SOURCE)) return;
-
-        const name = getStaticPropertyName(node);
-        if (name !== null) reportName(node, name);
+        context.report({ node, messageId: "noTestUtilsModule" });
       },
     };
   },

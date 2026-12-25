@@ -177,6 +177,14 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
         render() { return null; }
       }
     `,
+    `
+      class C extends React.Component {}
+      const D = C;
+      {
+        const C = ({ x }) => <span>{x}</span>;
+        D.defaultProps = { x: 1 };
+      }
+    `,
 
     // assignment shapes the rule deliberately ignores
     `foo.bar.defaultProps = { a: 1 };`,          // object not an Identifier
@@ -268,6 +276,22 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       code: `const C = ({ a: x = 'pattern' }) => <div />; C.defaultProps = { a: 'defaultProps' };`,
       errors: 1,
       output: `const C = ({ a: x = 'defaultProps' }) => <div />; `,
+    },
+    // unless defaultProps can evaluate to undefined (React 18 fell through to pattern default)
+    {
+      code: `const C = ({ a = 'pattern' }) => <div />; C.defaultProps = { a: undefined };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a = 'pattern' }) => <div />; C.defaultProps = { a: void 0 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const maybe = undefined; const C = ({ a = 'pattern' }) => <div />; C.defaultProps = { a: maybe };`,
+      errors: 1,
+      output: null,
     },
 
     // --- rest element: a missing key would leave the rest object ---
@@ -403,6 +427,42 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       code: `const C = ({ color, style, map }) => <div />; C.defaultProps = { style: { color: x.color }, map: (color) => color };`,
       errors: 1,
       output: `const C = ({ color, style = { color: x.color }, map = (color) => color }) => <div />; `,
+    },
+
+    // --- alias chains resolve in each alias's own scope ---
+    {
+      code: `const C = ({ a }) => <div>{a}</div>; const D = C; { const C = ({ x }) => <span>{x}</span>; D.defaultProps = { x: 1 }; }`,
+      errors: 1,
+      output: null,
+    },
+
+    // --- dynamic bindings (`this`, `new.target`) on non-arrow components ---
+    {
+      code: `function make() { function C({ a }) { return a; } C.defaultProps = { a: this }; return C; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `function make() { function C({ onClick }) { return onClick(); } C.defaultProps = { onClick: () => this.x }; return C; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `function make() { function C({ a }) { return a; } C.defaultProps = { a: new.target }; return C; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // arrow components inherit `this` from the enclosing scope
+      code: `function make() { const C = ({ a }) => a; C.defaultProps = { a: this }; return C; }`,
+      errors: 1,
+      output: `function make() { const C = ({ a = this }) => a;  return C; }`,
+    },
+    {
+      // inner regular function binds its own `this`
+      code: `function make() { function C({ onClick }) { return onClick; } C.defaultProps = { onClick: function () { return this; } }; return C; }`,
+      errors: 1,
+      output: `function make() { function C({ onClick = function () { return this; } }) { return onClick; }  return C; }`,
     },
 
     // --- a new binding would shadow a name or clash with one ---
@@ -862,6 +922,14 @@ ruleTester.run("no-legacy-react-dom", ruleNoLegacyReactDom, {
       code: `const { ['render']: r } = require('react-dom');`,
       errors: [{ messageId: "noRender" }],
     },
+    {
+      code: "const { [`render`]: r } = require('react-dom');",
+      errors: [{ messageId: "noRender" }],
+    },
+    {
+      code: "import * as ReactDOM from 'react-dom'; const { [`render`]: r } = ReactDOM;",
+      errors: [{ messageId: "noRender" }],
+    },
     // aliases of the namespace, including chains and require bindings
     {
       code: `import ReactDOM from 'react-dom'; const RD = ReactDOM; RD.render(<App />, root);`,
@@ -1286,6 +1354,76 @@ ruleTester.run("no-legacy-test-utils", ruleNoLegacyTestUtils, {
       errors: [
         { messageId: "noTestUtilsRemoved", data: { name: "renderIntoDocument" } },
       ],
+    },
+    // bare, rest, empty, and dynamic require forms
+    {
+      code: `require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `const { ...rest } = require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `const { [key]: x } = require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `const {} = require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `require('react-dom/test-utils')[key]();`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `use(require('react-dom/test-utils'));`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+  ],
+});
+
+typescriptTester.run("no-legacy-test-utils-act (TypeScript)", ruleNoLegacyTestUtilsAct, {
+  valid: [],
+  invalid: [
+    {
+      code: `import type { act } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import type { act } from 'react';`,
+    },
+    {
+      code: `import type { act, Simulate } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import type { act } from 'react';\nimport type { Simulate } from 'react-dom/test-utils';`,
+    },
+    {
+      code: `import { type act, Simulate } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import { type act } from 'react';\nimport { Simulate } from 'react-dom/test-utils';`,
+    },
+    {
+      code: `import { act, type Simulate } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import { act } from 'react';\nimport { type Simulate } from 'react-dom/test-utils';`,
+    },
+  ],
+});
+
+typescriptTester.run("no-legacy-test-utils (TypeScript)", ruleNoLegacyTestUtils, {
+  valid: [],
+  invalid: [
+    {
+      code: `import type { act } from 'react-dom/test-utils';`,
+      errors: [{ messageId: "noTestUtilsAct" }],
+      output: `import type { act } from 'react';`,
+    },
+    {
+      code: `import { type act, type Simulate } from 'react-dom/test-utils';`,
+      errors: [
+        { messageId: "noTestUtilsAct" },
+        { messageId: "noTestUtilsRemoved", data: { name: "Simulate" } },
+      ],
+      output: `import { type act } from 'react';\nimport { type Simulate } from 'react-dom/test-utils';`,
     },
   ],
 });

@@ -27,22 +27,21 @@ function findVariable(
 }
 
 // The node that defines the component `identifierName` refers to, following
-// `const A = B` chains.
+// `const A = B` chains in each alias's own scope.
 function getComponentNode(
-  context: Rule.RuleContext,
-  assignmentNode: ESTree.Node,
+  scope: Scope.Scope | null,
   identifierName: string,
-  seen: Set<string> = new Set(),
+  seen: Set<Scope.Variable> = new Set(),
 ): ESTree.Node | null {
-  if (seen.has(identifierName)) {
+  const variable = findVariable(scope, identifierName);
+
+  if (!variable || seen.has(variable)) {
     return null;
   }
 
-  seen.add(identifierName);
+  seen.add(variable);
 
-  const scope = getScope(context, assignmentNode);
-  const variable = findVariable(scope, identifierName);
-  const definitionNode = variable?.defs[0]?.node as ESTree.Node | undefined;
+  const definitionNode = variable.defs[0]?.node as ESTree.Node | undefined;
 
   if (!definitionNode) {
     return null;
@@ -54,12 +53,7 @@ function getComponentNode(
     }
 
     if (definitionNode.init.type === "Identifier") {
-      return getComponentNode(
-        context,
-        assignmentNode,
-        definitionNode.init.name,
-        seen,
-      );
+      return getComponentNode(variable.scope, definitionNode.init.name, seen);
     }
 
     return definitionNode.init;
@@ -196,6 +190,70 @@ function getOuterNames(
   return names;
 }
 
+// `this`, `super`, and `new.target` are rebound by regular functions (though
+// inherited by arrow functions), so they cannot move into a non-arrow
+// component's parameters.
+function capturesDynamicBinding(
+  node: ESTree.Node,
+  sourceCode: SourceCode,
+): boolean {
+  if (
+    node.type === "ThisExpression" ||
+    node.type === "Super" ||
+    (node.type === "MetaProperty" && node.meta.name === "new")
+  ) {
+    return true;
+  }
+  if (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "StaticBlock"
+  ) {
+    return false;
+  }
+
+  const children = (sourceCode.visitorKeys[node.type] ?? []).flatMap(
+    (key) => (node as unknown as Record<string, ESTree.Node | ESTree.Node[]>)[key],
+  );
+  return children.some(
+    (child) => !!child && capturesDynamicBinding(child, sourceCode),
+  );
+}
+
+// Expressions that cannot evaluate to `undefined`, so when they appear in
+// defaultProps React 18 never fell through to a pattern's own default.
+function isDefinitelyDefined(node: ESTree.Node): boolean {
+  switch (node.type) {
+    case "Literal":
+    case "ObjectExpression":
+    case "ArrayExpression":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+    case "ClassExpression":
+    case "TemplateLiteral":
+    case "NewExpression":
+    case "BinaryExpression":
+    case "UpdateExpression":
+      return true;
+    case "UnaryExpression":
+      return node.operator !== "void";
+    case "ConditionalExpression":
+      return (
+        isDefinitelyDefined(node.consequent) &&
+        isDefinitelyDefined(node.alternate)
+      );
+    case "SequenceExpression": {
+      const last = node.expressions[node.expressions.length - 1];
+      return !!last && isDefinitelyDefined(last);
+    }
+    default:
+      return (
+        (node.type as string) === "JSXElement" ||
+        (node.type as string) === "JSXFragment"
+      );
+  }
+}
+
 // Whether every name in the defaults still means the same thing inside the
 // component's parameter list. `{ label: name }` does not when the component has
 // a `name` parameter. A variable in the component's body counts as a clash too,
@@ -207,12 +265,16 @@ function keepsMeaning(
   sourceCode: SourceCode,
 ): boolean {
   const componentScope = sourceCode.scopeManager.acquire(componentNode, true);
+  const rebindsThis = componentNode.type !== "ArrowFunctionExpression";
 
-  return [...defaultProps.values()].every((value) =>
-    [...getOuterNames(value, assignmentScope, sourceCode)].every(
-      (name) =>
-        findVariable(componentScope, name) === findVariable(assignmentScope, name),
-    ),
+  return [...defaultProps.values()].every(
+    (value) =>
+      (!rebindsThis || !capturesDynamicBinding(value, sourceCode)) &&
+      [...getOuterNames(value, assignmentScope, sourceCode)].every(
+        (name) =>
+          findVariable(componentScope, name) ===
+          findVariable(assignmentScope, name),
+      ),
   );
 }
 
@@ -229,7 +291,7 @@ function getEnclosingBlock(node: ESTree.Node): ESTree.Node | null {
 
 function buildPropertyText(
   property: ObjectPatternProperty,
-  defaultValue: string,
+  defaultValueNode: ESTree.Node,
   sourceCode: SourceCode,
 ): string | null {
   if (!isSafeProperty(property)) {
@@ -237,12 +299,16 @@ function buildPropertyText(
   }
 
   const keyText = sourceCode.getText(property.key);
+  const defaultValue = getDefaultText(defaultValueNode, sourceCode);
   const value = property.value;
 
   // `{ a = 1 }` with `defaultProps = { a: 2 }`: React filled in `a` from
   // defaultProps before the component ran, so the pattern's own default never
-  // applied. Keep the defaultProps value to preserve behavior.
+  // applied — unless defaultProps itself evaluated to `undefined`.
   if (value.type === "AssignmentPattern") {
+    if (!isDefinitelyDefined(defaultValueNode)) {
+      return null;
+    }
     const target = sourceCode.getText(value.left);
     return property.shorthand
       ? `${target} = ${defaultValue}`
@@ -289,11 +355,7 @@ function buildObjectPatternText(
 
     missingKeys.delete(keyName);
 
-    const propertyText = buildPropertyText(
-      property,
-      getDefaultText(defaultValue, sourceCode),
-      sourceCode,
-    );
+    const propertyText = buildPropertyText(property, defaultValue, sourceCode);
 
     if (!propertyText) {
       return null;
@@ -362,7 +424,10 @@ const rule: PluginRule = {
         const componentName = left.object.name;
         const sourceCode = getSourceCode(context);
         const defaultProps = getDefaultPropsMap(right, sourceCode);
-        const componentNode = getComponentNode(context, node, componentName);
+        const componentNode = getComponentNode(
+          getScope(context, node),
+          componentName,
+        );
 
         if (isClassComponentNode(componentNode)) {
           return;

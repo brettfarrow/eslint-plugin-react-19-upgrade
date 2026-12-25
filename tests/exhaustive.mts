@@ -97,6 +97,7 @@ function render(source: string, passed: Props): string {
 
 const VALUES = {
   literal: (_key: string) => "1",
+  undef: (_key: string) => "undefined",
   outerA: (_key: string) => "a",
   outerB: (_key: string) => "b",
   nested: (_key: string) => "{ a: [b] }",
@@ -216,6 +217,7 @@ const DIRECT = [
   (m: string, api: string) => `const { ${api} } = require("${m}");`,
   (m: string, api: string) => `const { "${api}": x } = require("${m}");`,
   (m: string, api: string) => `const { ["${api}"]: x } = require("${m}");`,
+  (m: string, api: string) => `const { [\`${api}\`]: x } = require("${m}");`,
   (m: string, api: string) => `require("${m}").${api};`,
   (m: string, api: string) => `require("${m}")["${api}"];`,
 ];
@@ -231,6 +233,7 @@ const USES = [
   (api: string) => `M["${api}"];`,
   (api: string) => `M[\`${api}\`];`,
   (api: string) => `const { ${api} } = M;`,
+  (api: string) => `const { [\`${api}\`]: x } = M;`,
   (api: string) => `const { ${api}: x = null } = M;`,
   (api: string) => `const N = M; N.${api};`,
   (api: string) => `const N = M; const O = N; const { ${api} } = O;`,

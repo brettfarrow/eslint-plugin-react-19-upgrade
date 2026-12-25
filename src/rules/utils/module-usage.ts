@@ -57,7 +57,7 @@ export function getStaticPropertyName(
 }
 
 // The key a destructuring property reads when it is known statically:
-// `{ a }`, `{ a: b }`, `{ "a": b }` and `{ ["a"]: b }`.
+// `{ a }`, `{ a: b }`, `{ "a": b }`, `{ ["a"]: b }` and `` { [`a`]: b } ``.
 export function getStaticPatternKeyName(
   property: ESTree.AssignmentProperty | ESTree.RestElement,
 ): string | null {
@@ -69,6 +69,9 @@ export function getStaticPatternKeyName(
   if (key.type === "Literal") {
     if (typeof key.value === "string") return key.value;
     if (typeof key.value === "number") return String(key.value);
+  }
+  if (key.type === "TemplateLiteral" && key.expressions.length === 0) {
+    return key.quasis[0]?.value.cooked ?? null;
   }
 
   return null;
