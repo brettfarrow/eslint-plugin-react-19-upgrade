@@ -185,6 +185,8 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
         D.defaultProps = { x: 1 };
       }
     `,
+    // A hoisted alias still reads the class in its initializer's block.
+    `const C = ({ a }) => a; { class C {} var D = C; } D.defaultProps = { a: 1 };`,
 
     // assignment shapes the rule deliberately ignores
     `foo.bar.defaultProps = { a: 1 };`,          // object not an Identifier
@@ -435,6 +437,32 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       errors: 1,
       output: null,
     },
+    {
+      code: `class C {} { const C = ({ a }) => a; var D = C; } D.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = ({ a }) => a; let D = C; const E = D; E.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: `const C = ({ a = 1 }) => a; let D = C; const E = D; `,
+    },
+    // A write to any link in the chain makes its original target unreliable.
+    ...[
+      `let D = C; D = Other;`,
+      `var D = C; var D = Other;`,
+      `var E = C; E = Other; const D = E;`,
+      `let D = C; ({ D } = other);`,
+    ].map((alias) => ({
+      code: `const C = ({ a }) => a; ${alias} D.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    })),
+    {
+      code: `let C = ({ a }) => a; C = Other; const D = C; D.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
 
     // --- a destructured component is not the object it comes from ---
     {
@@ -461,6 +489,13 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       `const saved = C["defaultProps"];`,
       `const { defaultProps } = C;`,
       `const { defaultProps: saved = {} } = C;`,
+      `let saved; ({ defaultProps: saved } = C);`,
+      `let defaultProps; ({ defaultProps } = C);`,
+      `const D = C; let saved; ({ ["defaultProps"]: saved = {} } = D);`,
+      `let D, saved; D = C; ({ defaultProps: saved } = D);`,
+      `let saved; ({ ...saved } = C); use(saved.defaultProps);`,
+      `const key = "defaultProps"; let saved; ({ [key]: saved } = C);`,
+      `const key = "defaultProps"; use(C[key]);`,
       `const D = C; use(D.defaultProps);`,
       `const D = C; const E = D; const { defaultProps } = E;`,
       `function read() { return C.defaultProps.a; }`,
@@ -474,6 +509,22 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       code: `const C = ({ a }) => C.defaultProps.a; C.defaultProps = { a: 1 };`,
       errors: 1,
       output: null,
+    },
+    {
+      code: `const C = function Inner({ a }) { return Inner.defaultProps.a }; C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = function Inner({ a }) { const D = Inner; let saved; ({ defaultProps: saved } = D); return saved.a; }; const Alias = C; Alias.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // The parameter shadows the function's own name.
+      code: `const C = function Inner({ a, Inner }) { return Inner.defaultProps; }; let saved; ({ displayName: saved } = C); C.defaultProps = { a: 1 };`,
+      errors: 1,
+      output: `const C = function Inner({ a = 1, Inner }) { return Inner.defaultProps; }; let saved; ({ displayName: saved } = C); `,
     },
     {
       code: `function C({ a }) { return a; } const D = C; D.defaultProps = { a: 1 }; use(C.defaultProps);`,
@@ -508,6 +559,31 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       code: `function make() { function C({ a }) { return a; } C.defaultProps = { a: new.target }; return C; }`,
       errors: 1,
       output: null,
+    },
+    {
+      code: `function C({ a }) { return a; } C.defaultProps = { a: <this.Icon /> };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `const C = function ({ a }) { return a; }; C.defaultProps = { a: () => <this.UI.Icon /> };`,
+      errors: 1,
+      output: null,
+    },
+    {
+      code: `function C({ a }) { return a; } C.defaultProps = { a: <Icons.this /> };`,
+      errors: 1,
+      output: `function C({ a = <Icons.this /> }) { return a; } `,
+    },
+    {
+      code: `const C = ({ a }) => a; C.defaultProps = { a: <this.Icon /> };`,
+      errors: 1,
+      output: `const C = ({ a = <this.Icon /> }) => a; `,
+    },
+    {
+      code: `function C({ a }) { return a; } C.defaultProps = { a: function () { return <this.Icon />; } };`,
+      errors: 1,
+      output: `function C({ a = function () { return <this.Icon />; } }) { return a; } `,
     },
     {
       // arrow components inherit `this` from the enclosing scope
@@ -1203,6 +1279,30 @@ ruleTester.run("no-legacy-react-dom-server", ruleNoLegacyReactDomServer, {
 // 9. no-legacy-test-utils-act
 // -----------------------------------------------------------------------
 
+// Neither rule should drop import attributes, even when the list is empty.
+const actImportAttributeCases = [
+  {
+    code: `import { act } from 'react-dom/test-utils' with {};`,
+    errors: [{ messageId: "noTestUtilsAct" }],
+    output: null,
+  },
+  {
+    code: `import { act as a } from 'react-dom/test-utils' /* keep */ with { /* empty */ }`,
+    errors: [{ messageId: "noTestUtilsAct" }],
+    output: null,
+  },
+  {
+    code: `import { act } from 'react-dom/test-utils' with { mode: 'test' };`,
+    errors: [{ messageId: "noTestUtilsAct" }],
+    output: null,
+  },
+  {
+    code: `import { act } from 'react-dom/test-utils'\nassert(act);`,
+    errors: [{ messageId: "noTestUtilsAct" }],
+    output: `import { act } from 'react';\nassert(act);`,
+  },
+];
+
 ruleTester.run("no-legacy-test-utils-act", ruleNoLegacyTestUtilsAct, {
   valid: [
     `import * as TestUtils from 'react-dom/test-utils'; const { Simulate } = TestUtils;`,
@@ -1219,6 +1319,7 @@ ruleTester.run("no-legacy-test-utils-act", ruleNoLegacyTestUtilsAct, {
     `import TestUtils from 'react-dom/test-utils'; function useLocal(TestUtils) { TestUtils.act(() => {}); }`,
   ],
   invalid: [
+    ...actImportAttributeCases,
     {
       code: `import * as TestUtils from 'react-dom/test-utils'; const { act } = TestUtils;`,
       errors: [{ messageId: "noTestUtilsAct" }],
@@ -1314,6 +1415,15 @@ ruleTester.run("no-legacy-test-utils", ruleNoLegacyTestUtils, {
     `const act = (fn) => fn(); act(() => {});`,
   ],
   invalid: [
+    ...actImportAttributeCases,
+    {
+      code: `import { act, Simulate } from 'react-dom/test-utils' with {};`,
+      errors: [
+        { messageId: "noTestUtilsAct" },
+        { messageId: "noTestUtilsRemoved", data: { name: "Simulate" } },
+      ],
+      output: null,
+    },
     {
       code: `require('react-dom/test-utils')['act'](() => {});`,
       errors: [{ messageId: "noTestUtilsAct" }],
@@ -1424,6 +1534,26 @@ ruleTester.run("no-legacy-test-utils", ruleNoLegacyTestUtils, {
     {
       code: `const { [key]: x } = require('react-dom/test-utils');`,
       errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `const { [a]: x, [b]: y, ...rest } = require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }],
+    },
+    {
+      code: `const { act, [a]: x, Simulate, [b]: y, ...rest } = require('react-dom/test-utils');`,
+      errors: [
+        { messageId: "noTestUtilsAct" },
+        { messageId: "noTestUtilsModule" },
+        { messageId: "noTestUtilsRemoved", data: { name: "Simulate" } },
+      ],
+    },
+    {
+      code: `let x, act, rest; ({ [key]: x, act, ...rest } = require('react-dom/test-utils'));`,
+      errors: [{ messageId: "noTestUtilsModule" }, { messageId: "noTestUtilsAct" }],
+    },
+    {
+      code: `const { [a]: x, ...rest } = require('react-dom/test-utils'); const { [b]: y, ...other } = require('react-dom/test-utils');`,
+      errors: [{ messageId: "noTestUtilsModule" }, { messageId: "noTestUtilsModule" }],
     },
     {
       code: `const {} = require('react-dom/test-utils');`,

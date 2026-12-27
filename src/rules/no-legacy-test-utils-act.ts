@@ -62,7 +62,7 @@ const rule: PluginRule = {
         context.report({
           node: actSpecs.length === 1 ? onlyActSpec : node,
           messageId: "noTestUtilsAct",
-          fix: createActImportFix(node, actSpecs, otherSpecs),
+          fix: createActImportFix(context, node, actSpecs, otherSpecs),
         });
       },
 

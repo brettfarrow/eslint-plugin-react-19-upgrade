@@ -9,6 +9,7 @@ import {
 import type { PluginRule } from "./utils/compat";
 import { parentOf } from "./utils/compat";
 import {
+  getAssignmentTarget,
   getImportedName,
   getStaticPatternKeyName,
   getStaticPropertyName,
@@ -85,7 +86,7 @@ const rule: PluginRule = {
         context.report({
           node: actSpecs.length === 1 ? onlyActSpec : node,
           messageId: "noTestUtilsAct",
-          fix: createActImportFix(node, actSpecs, otherSpecs),
+          fix: createActImportFix(context, node, actSpecs, otherSpecs),
         });
       },
 
@@ -104,29 +105,25 @@ const rule: PluginRule = {
           return;
         }
 
-        if (parent?.type === "VariableDeclarator" && parent.init === node) {
-          if (parent.id.type === "ObjectPattern") {
-            let reported = false;
-            for (const property of parent.id.properties) {
-              const name = getStaticPatternKeyName(property);
-              if (name !== null) {
-                reportName(property, name);
-              } else {
-                context.report({ node: property, messageId: "noTestUtilsModule" });
-              }
-              reported = true;
+        const target = getAssignmentTarget(node);
+        if (target?.type === "ObjectPattern" && target.properties.length) {
+          let reportedModule = false;
+          for (const property of target.properties) {
+            const name = getStaticPatternKeyName(property);
+            if (name !== null) {
+              reportName(property, name);
+            } else if (!reportedModule) {
+              context.report({ node: property, messageId: "noTestUtilsModule" });
+              reportedModule = true;
             }
-            if (!reported) {
-              context.report({ node: parent, messageId: "noTestUtilsModule" });
-            }
-            return;
           }
-
-          context.report({ node: parent, messageId: "noTestUtilsModule" });
           return;
         }
 
-        context.report({ node, messageId: "noTestUtilsModule" });
+        context.report({
+          node: parent?.type === "VariableDeclarator" ? parent : node,
+          messageId: "noTestUtilsModule",
+        });
       },
     };
   },

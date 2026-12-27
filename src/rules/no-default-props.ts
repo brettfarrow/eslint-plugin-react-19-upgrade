@@ -34,8 +34,7 @@ interface Component {
   declaration: ESTree.Node;
 }
 
-// The component `identifierName` refers to, following `const A = B` chains in
-// each alias's own scope.
+// Follow an alias only while each binding has a single, stable definition.
 function getComponent(
   scope: Scope.Scope | null,
   identifierName: string,
@@ -43,17 +42,18 @@ function getComponent(
 ): Component | null {
   const variable = findVariable(scope, identifierName);
 
-  if (!variable || seen.has(variable)) {
+  if (
+    !variable ||
+    seen.has(variable) ||
+    variable.defs.length !== 1 ||
+    variable.references.some((ref) => ref.isWrite() && !ref.init)
+  ) {
     return null;
   }
 
   seen.add(variable);
 
-  const declaration = variable.defs[0]?.node as ESTree.Node | undefined;
-
-  if (!declaration) {
-    return null;
-  }
+  const declaration = variable.defs[0]!.node;
 
   if (declaration.type === "VariableDeclarator") {
     // `const { Item } = Menu` names a part of `Menu`, not `Menu` itself.
@@ -62,7 +62,11 @@ function getComponent(
     }
 
     if (declaration.init.type === "Identifier") {
-      return getComponent(variable.scope, declaration.init.name, seen);
+      // A `var` binding can be hoisted out of the block containing its initializer.
+      const initializer = variable.references.find(
+        (ref) => ref.identifier === declaration.id,
+      );
+      return getComponent(initializer?.from ?? null, declaration.init.name, seen);
     }
 
     return { node: declaration.init, declaration };
@@ -76,13 +80,22 @@ function getComponent(
 // the fix moves away, and a second assignment would replace it.
 function usesDefaultPropsElsewhere(
   context: Rule.RuleContext,
-  declaration: ESTree.Node,
+  component: Component,
   assignment: ESTree.AssignmentExpression,
 ): boolean {
   let found = false;
-  forEachNamespaceUse(context, declaration, (use, name) => {
-    if (name === "defaultProps" && use !== assignment.left) found = true;
-  });
+  function checkUse(use: ESTree.Node, name: string | null) {
+    // Keep the assignment when we cannot rule out another read.
+    if (use !== assignment.left && (name === "defaultProps" || name === null)) {
+      found = true;
+    }
+  }
+
+  forEachNamespaceUse(context, component.declaration, checkUse);
+  // `const C = function Inner() {}` has a separate binding inside the function.
+  if (component.node.type === "FunctionExpression" && component.node.id) {
+    forEachNamespaceUse(context, component.node, checkUse);
+  }
   return found;
 }
 
@@ -223,6 +236,9 @@ function capturesDynamicBinding(
 ): boolean {
   if (
     node.type === "ThisExpression" ||
+    (node.type === "JSXMemberExpression" &&
+      node.object.type === "JSXIdentifier" &&
+      node.object.name === "this") ||
     node.type === "Super" ||
     (node.type === "MetaProperty" && node.meta.name === "new")
   ) {
@@ -464,7 +480,7 @@ const rule: PluginRule = {
               !defaultProps ||
               !component ||
               !isFunctionComponentNode(componentNode) ||
-              usesDefaultPropsElsewhere(context, component.declaration, node)
+              usesDefaultPropsElsewhere(context, component, node)
             ) {
               return null;
             }

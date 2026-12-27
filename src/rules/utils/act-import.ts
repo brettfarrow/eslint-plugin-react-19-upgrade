@@ -6,7 +6,7 @@
 
 import type { Rule } from "eslint";
 import type * as ESTree from "estree";
-import { quoteOf } from "./compat";
+import { getSourceCode, quoteOf } from "./compat";
 import { getImportedName } from "./module-usage";
 
 export const TEST_UTILS_SOURCE = "react-dom/test-utils";
@@ -16,8 +16,6 @@ type ImportKind = "value" | "type" | "typeof";
 
 type TypedImportDeclaration = ESTree.ImportDeclaration & {
   importKind?: ImportKind;
-  attributes?: unknown[];
-  assertions?: unknown[];
 };
 
 type TypedImportSpecifier = ESTree.ImportSpecifier & {
@@ -62,15 +60,20 @@ function rebuildImport(
 }
 
 export function createActImportFix(
+  context: Rule.RuleContext,
   node: ESTree.ImportDeclaration,
   actSpecs: ESTree.ImportSpecifier[],
   otherSpecs: Specifier[],
 ): Rule.ReportFixer | undefined {
   const typedNode = node as TypedImportDeclaration;
+  // Empty `with {}` and `assert {}` clauses have the same AST arrays as
+  // ordinary imports. Only a semicolon may follow the source in a plain import.
+  const afterSource = getSourceCode(context).getTokenAfter(node.source);
   const hasUnsupportedModifier =
     typedNode.importKind === "typeof" ||
-    (typedNode.attributes?.length ?? 0) > 0 ||
-    (typedNode.assertions?.length ?? 0) > 0 ||
+    (afterSource &&
+      afterSource.range[0] < node.range![1] &&
+      afterSource.value !== ";") ||
     node.specifiers.some(
       (s) =>
         s.type === "ImportSpecifier" &&

@@ -235,6 +235,7 @@ const USES = [
   (api: string) => `const { ${api} } = M;`,
   (api: string) => `const { [\`${api}\`]: x } = M;`,
   (api: string) => `const { ${api}: x = null } = M;`,
+  (api: string) => `let x; ({ ${api}: x } = M);`,
   (api: string) => `const N = M; N.${api};`,
   (api: string) => `const N = M; const O = N; const { ${api} } = O;`,
 ];

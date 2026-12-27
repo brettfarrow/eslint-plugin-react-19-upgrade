@@ -77,20 +77,37 @@ export function getStaticPatternKeyName(
   return null;
 }
 
-type UseCallback = (node: ESTree.Node, name: string) => void;
+// Both `const { x } = ns` and `({ x } = ns)` read the same property of ns.
+export function getAssignmentTarget(value: ESTree.Node): ESTree.Pattern | null {
+  const parent = parentOf(value);
+  if (parent?.type === "VariableDeclarator" && parent.init === value) {
+    return parent.id;
+  }
+  if (parent?.type === "AssignmentExpression" && parent.right === value) {
+    return parent.left;
+  }
+  return null;
+}
+
+type UseCallback = (node: ESTree.Node, name: string | null) => void;
 
 // Calls onUse(node, name) for each property read through the object bound by
-// the declaration `node` (an import specifier or a variable declarator). Reads
-// are found from the binding's references, so uses above the declaration
-// count too. Covers `ns.name`, `ns["name"]`, `const { name } = ns` and aliases
-// such as `const alias = ns; alias.name`.
+// the declaration `node`. Reads are found from the binding's references, so
+// uses above the declaration count too. Covers `ns.name`, `ns["name"]`,
+// destructuring declarations and assignments, and `const alias = ns` chains.
+// A null name means we cannot determine which properties might be read.
 export function forEachNamespaceUse(
   context: Rule.RuleContext,
   node: ESTree.Node,
   onUse: UseCallback,
   seen: Set<Scope.Variable> = new Set(),
 ): void {
-  const [variable] = getDeclaredVariables(context, node);
+  const variables = getDeclaredVariables(context, node);
+  // Functions also declare their parameters, which can even shadow the name.
+  const variable =
+    node.type === "FunctionExpression" || node.type === "FunctionDeclaration"
+      ? variables.find((v) => v.identifiers.some((id) => id === node.id))
+      : variables[0];
 
   if (!variable || seen.has(variable)) return;
   seen.add(variable);
@@ -101,19 +118,22 @@ export function forEachNamespaceUse(
     if (!parent) continue;
 
     if (parent.type === "MemberExpression" && parent.object === identifier) {
-      const name = getStaticPropertyName(parent);
-      if (name !== null) onUse(parent, name);
+      onUse(parent, getStaticPropertyName(parent));
       continue;
     }
 
-    if (parent.type === "VariableDeclarator" && parent.init === identifier) {
-      if (parent.id.type === "ObjectPattern") {
-        for (const property of parent.id.properties) {
-          const name = getStaticPatternKeyName(property);
-          if (name !== null) onUse(property, name);
-        }
-      } else if (parent.id.type === "Identifier") {
+    const target = getAssignmentTarget(identifier);
+    if (target?.type === "ObjectPattern") {
+      for (const property of target.properties) {
+        onUse(property, getStaticPatternKeyName(property));
+      }
+    } else if (target?.type === "Identifier") {
+      if (parent.type === "VariableDeclarator") {
         forEachNamespaceUse(context, parent, onUse, seen);
+      } else {
+        // Reads of an existing binding after `alias = ns` may refer to a
+        // different value. We cannot attribute specific properties to ns.
+        onUse(parent, null);
       }
     }
   }
