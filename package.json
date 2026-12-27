@@ -7,7 +7,7 @@
   "author": "Brett Farrow",
   "repository": {
     "type": "git",
-    "url": "https://github.com/brettfarrow/eslint-plugin-react-19-upgrade.git"
+    "url": "git+https://github.com/brettfarrow/eslint-plugin-react-19-upgrade.git"
   },
   "bugs": {
     "url": "https://github.com/brettfarrow/eslint-plugin-react-19-upgrade/issues"
