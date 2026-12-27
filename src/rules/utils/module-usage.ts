@@ -160,9 +160,12 @@ export function forEachNamespaceUse(
 
 // A lookup that ignores names inherited from Object.prototype, so
 // `ReactDOM.toString` is not mistaken for an entry.
+// Object.hasOwn would need Node 16.9, and ESLint 7 and 8 run on older versions.
 export function createLookup<T>(
   entries: Readonly<Record<string, T>>,
 ): (name: string | null) => T | null {
   return (name) =>
-    name !== null && Object.hasOwn(entries, name) ? entries[name]! : null;
+    name !== null && Object.prototype.hasOwnProperty.call(entries, name)
+      ? entries[name]!
+      : null;
 }
