@@ -73,10 +73,12 @@ type Component = ((props: Props) => unknown) & { defaultProps?: Props };
 // so the fixed component must no longer have any.
 function render(source: string, passed: Props): string {
   // `a`, `b` and `c` are module variables, so a default or a component body that
-  // starts reading the wrong one gives a different result.
+  // starts reading the wrong one gives a different result. `next()` gives
+  // a new result each time it runs.
   const component = new Function(
     `"use strict"; const a = "outer a", b = "outer b", c = "outer c";
-     let D = () => null;
+     let D = () => null, count = 0;
+     const next = () => (count += 1);
      ${source}
      return C;`,
   )() as Component;
@@ -87,7 +89,8 @@ function render(source: string, passed: Props): string {
   }
 
   try {
-    return JSON.stringify(component(props), (_key, value) =>
+    const renders = [component(props), component(props)];
+    return JSON.stringify(renders, (_key, value) =>
       typeof value === "function" ? `function returning ${value()}` : value,
     );
   } catch (error) {
@@ -103,6 +106,8 @@ const VALUES = {
   nested: (_key: string) => "{ a: [b] }",
   arrow: (_key: string) => "(a) => a ?? b",
   comma: (_key: string) => "(0, 2)",
+  call: (_key: string) => "next()",
+  late: (_key: string) => "late",
   absent: null,
   method: null,
 } as const;
@@ -121,6 +126,8 @@ const PATTERNS = {
 
 const PLACEMENTS = {
   statement: (object: string) => `C.defaultProps = ${object};`,
+  // Without a semicolon after the component: `;` only starts the next line.
+  noSemicolons: (object: string) => `C.defaultProps = ${object}\n;[0].forEach(String)`,
   chained: (object: string) => `C.defaultProps = D.defaultProps = ${object};`,
   chainedLast: (object: string) => `D.defaultProps = C.defaultProps = ${object};`,
   conditional: (object: string) => `if (a === "") C.defaultProps = ${object};`,
@@ -173,8 +180,14 @@ check("the defaultProps fix never changes what a component returns", () => {
       ...(input.class === "renamed" ? ["cls"] : []),
       ...(input.rest ? ["rest"] : []),
     ];
-    const component = `const C = ({ ${pattern.join(", ")} }) => ({ ${seen.join(", ")} });`;
-    const code = `${component}\n${PLACEMENTS[input.placement](`{ ${defaults.join(", ")} }`)}`;
+    const end = input.placement === "noSemicolons" ? "" : ";";
+    const component = `const C = ({ ${pattern.join(", ")} }) => ({ ${seen.join(", ")} })${end}`;
+    const code = [
+      `let late = "early";`,
+      component,
+      PLACEMENTS[input.placement](`{ ${defaults.join(", ")} }`),
+      `late = "late";`,
+    ].join("\n");
 
     inputs += 1;
     const fixed = fix("no-default-props", code);

@@ -144,18 +144,24 @@ function getPropertyKeyName(node: ESTree.Node): string | null {
   return null;
 }
 
-// `await` and `yield` belong to the function they are written in, so they cannot
-// move into another function's parameters.
-function suspends(node: ESTree.Node, sourceCode: SourceCode): boolean {
-  if (node.type === "AwaitExpression" || node.type === "YieldExpression") {
-    return true;
-  }
+// Expressions that must run once, where they are written. `await` and `yield`
+// belong to their own function. The others can give a new value each time they
+// run, and a parameter default runs on every render.
+const RUN_ONCE_TYPES = new Set([
+  "AwaitExpression", "YieldExpression", "CallExpression", "NewExpression",
+  "TaggedTemplateExpression", "ImportExpression", "UpdateExpression",
+  "AssignmentExpression",
+]);
+
+function mustRunOnce(node: ESTree.Node, sourceCode: SourceCode): boolean {
+  if (RUN_ONCE_TYPES.has(node.type)) return true;
+  // A function's body runs later wherever the function is written.
   if (isFunctionComponentNode(node)) return false;
 
   const children = (sourceCode.visitorKeys[node.type] ?? []).flatMap(
     (key) => (node as unknown as Record<string, ESTree.Node | ESTree.Node[]>)[key],
   );
-  return children.some((child) => !!child && suspends(child, sourceCode));
+  return children.some((child) => !!child && mustRunOnce(child, sourceCode));
 }
 
 // defaultProps keys mapped to their values, or null when a key cannot be read
@@ -174,7 +180,7 @@ function getDefaultPropsMap(
       property.type !== "Property" ||
       // `onClick() {}` has no expression to use as a default.
       property.method ||
-      suspends(property.value, sourceCode)
+      mustRunOnce(property.value, sourceCode)
     ) {
       return null;
     }
@@ -198,19 +204,22 @@ function isInside(node: ESTree.Node, container: ESTree.Node): boolean {
   );
 }
 
-// Names `value` reads from the scopes around it.
+// Names `value` reads from the scopes around it. The result maps each name to
+// whether it is read as soon as `value` is evaluated, rather than only when a
+// function inside `value` runs.
 function getOuterNames(
   value: ESTree.Node,
   scope: Scope.Scope,
   sourceCode: SourceCode,
-): Set<string> {
-  const names = new Set<string>();
+): Map<string, boolean> {
+  const names = new Map<string, boolean>();
 
   (function visit(current: Scope.Scope) {
     for (const { identifier, resolved } of current.references) {
       const isLocal = !!resolved && isInside(resolved.scope.block, value);
       if (isInside(identifier as ESTree.Node, value) && !isLocal) {
-        names.add(identifier.name);
+        const isImmediate = !isInside(current.variableScope.block, value);
+        names.set(identifier.name, isImmediate || !!names.get(identifier.name));
       }
     }
     current.childScopes.forEach(visit);
@@ -220,7 +229,7 @@ function getOuterNames(
   const tokens = sourceCode.getTokens(value);
   tokens.forEach((token, index) => {
     if ((token.type as string) === "JSXIdentifier" && tokens[index - 1]?.value === "<") {
-      names.add(token.value);
+      if (!names.has(token.value)) names.set(token.value, true);
     }
   });
 
@@ -271,9 +280,7 @@ function isDefinitelyDefined(node: ESTree.Node): boolean {
     case "ArrowFunctionExpression":
     case "ClassExpression":
     case "TemplateLiteral":
-    case "NewExpression":
     case "BinaryExpression":
-    case "UpdateExpression":
       return true;
     case "UnaryExpression":
       return node.operator !== "void";
@@ -294,10 +301,16 @@ function isDefinitelyDefined(node: ESTree.Node): boolean {
   }
 }
 
+function isReassigned(variable: Scope.Variable | null): boolean {
+  const writes = variable?.references.filter((ref) => ref.isWrite()) ?? [];
+  return writes.length > 1 || writes.some((ref) => !ref.init);
+}
+
 // Whether every name in the defaults still means the same thing inside the
 // component's parameter list. `{ label: name }` does not when the component has
 // a `name` parameter. A variable in the component's body counts as a clash too,
-// although parameter defaults cannot see it.
+// although parameter defaults cannot see it. A variable that is reassigned may
+// hold another value by the time the component renders.
 function keepsMeaning(
   defaultProps: Map<string, ESTree.Node>,
   componentNode: FunctionNode,
@@ -311,9 +324,13 @@ function keepsMeaning(
     (value) =>
       (!rebindsThis || !capturesDynamicBinding(value, sourceCode)) &&
       [...getOuterNames(value, assignmentScope, sourceCode)].every(
-        (name) =>
-          findVariable(componentScope, name) ===
-          findVariable(assignmentScope, name),
+        ([name, isImmediate]) => {
+          const variable = findVariable(assignmentScope, name);
+          return (
+            findVariable(componentScope, name) === variable &&
+            !(isImmediate && isReassigned(variable))
+          );
+        },
       ),
   );
 }
@@ -327,6 +344,28 @@ function getEnclosingBlock(node: ESTree.Node): ESTree.Node | null {
   let current: ESTree.Node | null = parentOf(node);
   while (current && !BLOCK_TYPES.has(current.type)) current = parentOf(current);
   return current;
+}
+
+// The range to delete with the assignment. Its semicolon stays when it is all
+// that separates the statements around it, as in code that only writes a
+// semicolon before a line that starts with `[` or `(`.
+function getStatementRange(
+  statement: ESTree.ExpressionStatement,
+  sourceCode: SourceCode,
+): [number, number] {
+  const [start, end] = statement.range!;
+  const before = sourceCode.getTokenBefore(statement);
+  const last = sourceCode.getLastToken(statement);
+  const after = sourceCode.getTokenAfter(statement);
+  const needsSemicolon =
+    last?.value === ";" &&
+    !!before &&
+    before.value !== ";" &&
+    before.value !== "{" &&
+    !!after &&
+    /^[[(`/+\-<]/.test(after.value);
+
+  return [start, needsSemicolon ? last.range[0] : end];
 }
 
 function buildPropertyText(
@@ -524,7 +563,7 @@ const rule: PluginRule = {
 
             return [
               fixer.replaceTextRange(getBracesRange(param, sourceCode), paramsText),
-              fixer.remove(statement),
+              fixer.removeRange(getStatementRange(statement, sourceCode)),
             ];
           },
         });

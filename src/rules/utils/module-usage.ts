@@ -89,12 +89,30 @@ export function getAssignmentTarget(value: ESTree.Node): ESTree.Pattern | null {
   return null;
 }
 
+const TYPE_WRAPPERS = new Set([
+  "TSAsExpression", "TSNonNullExpression", "TSSatisfiesExpression",
+  "TSTypeAssertion", "TypeCastExpression",
+]);
+
+// The outermost expression that is `node` with only type syntax around it:
+// `ns as any`, `ns!` or `ns satisfies T`.
+function withTypeSyntax(node: ESTree.Node): ESTree.Node {
+  let current = node;
+  let parent = parentOf(current);
+  while (parent && TYPE_WRAPPERS.has(parent.type)) {
+    current = parent;
+    parent = parentOf(current);
+  }
+  return current;
+}
+
 type UseCallback = (node: ESTree.Node, name: string | null) => void;
 
 // Calls onUse(node, name) for each property read through the object bound by
 // the declaration `node`. Reads are found from the binding's references, so
 // uses above the declaration count too. Covers `ns.name`, `ns["name"]`,
-// destructuring declarations and assignments, and `const alias = ns` chains.
+// destructuring declarations and assignments, and `const alias = ns` chains,
+// each with or without a type cast such as `(ns as any).name`.
 // A null name means we cannot determine which properties might be read.
 export function forEachNamespaceUse(
   context: Rule.RuleContext,
@@ -113,16 +131,17 @@ export function forEachNamespaceUse(
   seen.add(variable);
 
   for (const { identifier } of variable.references) {
-    const parent = parentOf(identifier);
+    const value = withTypeSyntax(identifier as ESTree.Node);
+    const parent = parentOf(value);
 
     if (!parent) continue;
 
-    if (parent.type === "MemberExpression" && parent.object === identifier) {
+    if (parent.type === "MemberExpression" && parent.object === value) {
       onUse(parent, getStaticPropertyName(parent));
       continue;
     }
 
-    const target = getAssignmentTarget(identifier);
+    const target = getAssignmentTarget(value);
     if (target?.type === "ObjectPattern") {
       for (const property of target.properties) {
         onUse(property, getStaticPatternKeyName(property));

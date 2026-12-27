@@ -598,6 +598,80 @@ ruleTester.run("no-default-props", ruleNoDefaultProps, {
       output: `function make() { function C({ onClick = function () { return this; } }) { return onClick; }  return C; }`,
     },
 
+    // --- values that can change between renders are read only once ---
+    ...[
+      `uid()`,
+      `new Date()`,
+      "tag`x`",
+      `n++`,
+      `(n = 2)`,
+      `[uid()]`,
+      `<Icon id={uid()} />`,
+      `cond ? uid() : 1`,
+      `n`,
+      `{ value: n }`,
+      `<n.Icon />`,
+    ].map((value) => ({
+      code: `let n = 1; const C = ({ a }) => a; C.defaultProps = { a: ${value} }; n = 2;`,
+      errors: 1,
+      output: null,
+    })),
+    {
+      code: `for (var i = 0; i < 2; i++) { const C = ({ a }) => a; C.defaultProps = { a: i }; }`,
+      errors: 1,
+      output: null,
+    },
+    {
+      // set once, but only after the declaration
+      code: `let n; n = 1; const C = ({ a }) => a; C.defaultProps = { a: n };`,
+      errors: 1,
+      output: null,
+    },
+    ...[
+      // a function body runs late with or without the fix
+      `() => uid(n)`,
+      `function () { return n; }`,
+      // never reassigned
+      `fixed`,
+      `Sizes.MEDIUM`,
+      `<Icon size={fixed} />`,
+    ].map((value) => ({
+      code: `let n = 1; let fixed = 1; const C = ({ a }) => a; C.defaultProps = { a: ${value} }; n = 2;`,
+      errors: 1,
+      output: `let n = 1; let fixed = 1; const C = ({ a = ${value} }) => a;  n = 2;`,
+    })),
+    {
+      code: `for (const x of xs) { const C = ({ a }) => a; C.defaultProps = { a: x }; }`,
+      errors: 1,
+      output: `for (const x of xs) { const C = ({ a = x }) => a;  }`,
+    },
+
+    // --- a semicolon that separates the neighboring statements stays ---
+    ...["[1, 2].forEach(f)", "(() => {})()", "`x`.length", "/x/.test(y)", "+y", "-y"].map(
+      (next) => ({
+        code: `const C = ({ a }) => a\nC.defaultProps = { a: 1 }\n;${next}`,
+        errors: 1,
+        output: `const C = ({ a = 1 }) => a\n;${next}`,
+      }),
+    ),
+    {
+      code: `const C = ({ a }) => a;\nlet y = x\nC.defaultProps = { a: 1 }; // note\n(function () {})()`,
+      errors: 1,
+      output: `const C = ({ a = 1 }) => a;\nlet y = x\n; // note\n(function () {})()`,
+    },
+    {
+      // the statement before it already ends in a semicolon
+      code: `const C = ({ a }) => a;\nC.defaultProps = { a: 1 };\n[1, 2].forEach(f);`,
+      errors: 1,
+      output: `const C = ({ a = 1 }) => a;\n\n[1, 2].forEach(f);`,
+    },
+    {
+      // the next line cannot continue the one before
+      code: `const C = ({ a }) => a\nC.defaultProps = { a: 1 };\nexport default C`,
+      errors: 1,
+      output: `const C = ({ a = 1 }) => a\n\nexport default C`,
+    },
+
     // --- a new binding would shadow a name or clash with one ---
     {
       code: `import { size } from './tokens'; const C = ({ a }) => <div w={size} />; C.defaultProps = { size: 2 };`,
@@ -647,6 +721,26 @@ typescriptTester.run("no-default-props (TypeScript)", ruleNoDefaultProps, {
       code: `function C({ a, ...rest }: { a?: { b: number } }) { return <div />; } C.defaultProps = { a: { b: 1 } };`,
       errors: 1,
       output: `function C({ a = { b: 1 }, ...rest }: { a?: { b: number } }) { return <div />; } `,
+    },
+    // other uses of defaultProps, seen through type syntax
+    ...[
+      `use((C as any).defaultProps);`,
+      `use(C!.defaultProps);`,
+      `use((C satisfies X).defaultProps);`,
+      `use(((C as any)!)["defaultProps"]);`,
+      `const { defaultProps } = C as any;`,
+      `let saved; ({ defaultProps: saved } = C as any);`,
+      `const D = C as any; use(D.defaultProps);`,
+      `(C as any).defaultProps = { a: 2 };`,
+    ].map((use) => ({
+      code: `const C = ({ a }: Props) => <div />; C.defaultProps = { a: 1 }; ${use}`,
+      errors: 1,
+      output: null,
+    })),
+    {
+      code: `const C = ({ a }: Props) => <div />; C.defaultProps = { a: 1 }; use((C as any).displayName, C as any);`,
+      errors: 1,
+      output: `const C = ({ a = 1 }: Props) => <div />;  use((C as any).displayName, C as any);`,
     },
     {
       code: `const C = ({}: Props) => <div />; C.defaultProps = {};`,
@@ -1566,6 +1660,18 @@ ruleTester.run("no-legacy-test-utils", ruleNoLegacyTestUtils, {
     {
       code: `use(require('react-dom/test-utils'));`,
       errors: [{ messageId: "noTestUtilsModule" }],
+    },
+  ],
+});
+
+typescriptTester.run("no-legacy-react-dom (TypeScript)", ruleNoLegacyReactDom, {
+  valid: [
+    `import ReactDOM from 'react-dom'; (ReactDOM as any).createPortal(a, b); use(ReactDOM as any);`,
+  ],
+  invalid: [
+    {
+      code: `import ReactDOM from 'react-dom'; (ReactDOM as any).render(a, b); ReactDOM!.hydrate(a, b);`,
+      errors: [{ messageId: "noRender" }, { messageId: "noHydrate" }],
     },
   ],
 });
