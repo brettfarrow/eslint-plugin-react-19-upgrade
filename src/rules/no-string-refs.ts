@@ -1,4 +1,10 @@
-module.exports = {
+// src/rules/no-string-refs.ts
+
+import type * as ESTree from "estree";
+import type { JSXAttribute } from "estree-jsx";
+import type { PluginRule } from "./utils/compat";
+
+const rule: PluginRule = {
   meta: {
     type: "problem",
     docs: {
@@ -15,12 +21,12 @@ module.exports = {
     hasSuggestions: true,
   },
   create(context) {
-    function report(node) {
+    function report(node: ESTree.Node) {
       context.report({ node, messageId: "noStringRefs" });
     }
 
     return {
-      "JSXAttribute[name.name='ref']"(node) {
+      "JSXAttribute[name.name='ref']"(node: JSXAttribute) {
         const value = node.value;
 
         if (!value) {
@@ -34,7 +40,6 @@ module.exports = {
 
         if (
           value.type === "JSXExpressionContainer" &&
-          value.expression &&
           value.expression.type === "Literal" &&
           typeof value.expression.value === "string"
         ) {
@@ -44,3 +49,5 @@ module.exports = {
     };
   },
 };
+
+export = rule;

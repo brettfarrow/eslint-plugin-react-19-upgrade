@@ -1,49 +1,54 @@
-// rules/no-prop-types.js
+// src/rules/no-prop-types.ts
 
-function getFilenameBase(context) {
-  const filename = context.filename ?? context.getFilename();
-  return filename
-    .split("/")
-    .pop()
-    .split("\\")
-    .pop()
-    .split(".")[0];
+import type { Rule } from "eslint";
+import type * as ESTree from "estree";
+import type { PluginRule } from "./utils/compat";
+import { getFilename, parentOf } from "./utils/compat";
+import { isRequireOf } from "./utils/module-usage";
+
+function getFilenameBase(context: Rule.RuleContext): string {
+  const filename = getFilename(context);
+  return filename.split("/").pop()!.split("\\").pop()!.split(".")[0]!;
 }
 
-function getEnclosingClassName(node) {
-  let current = node.parent;
+function getEnclosingClassName(node: ESTree.Node): string {
+  let current = parentOf(node);
 
   while (current) {
     if (current.type === "ClassDeclaration" || current.type === "ClassExpression") {
-      if (current.id && current.id.type === "Identifier") {
+      if (current.id) {
         return current.id.name;
       }
 
-      if (
-        current.parent &&
-        current.parent.type === "VariableDeclarator" &&
-        current.parent.id.type === "Identifier"
-      ) {
-        return current.parent.id.name;
+      const parent = parentOf(current);
+      if (parent?.type === "VariableDeclarator" && parent.id.type === "Identifier") {
+        return parent.id.name;
       }
 
       return "<anonymous>";
     }
 
-    current = current.parent;
+    current = parentOf(current);
   }
 
   return "<anonymous>";
 }
 
-function isPropTypesKey(key) {
+function isPropTypesKey(key: ESTree.Node | null | undefined): boolean {
   if (!key) return false;
   if (key.type === "Identifier") return key.name === "propTypes";
   if (key.type === "Literal") return key.value === "propTypes";
   return false;
 }
 
-module.exports = {
+// `PropertyDefinition`, or Babel's equivalent `ClassProperty`.
+interface ClassPropertyNode extends ESTree.BaseNode {
+  static: boolean;
+  computed: boolean;
+  key: ESTree.Expression | ESTree.PrivateIdentifier;
+}
+
+const rule: PluginRule = {
   meta: {
     type: "suggestion",
     docs: {
@@ -65,23 +70,17 @@ module.exports = {
       ImportDeclaration(node) {
         if (node.source.value === "prop-types") {
           const name = getFilenameBase(context);
-          node.specifiers.forEach((specifier) => {
+          for (const specifier of node.specifiers) {
             context.report({
               node: specifier,
               messageId: "propTypesImportDisallowed",
               data: { name },
             });
-          });
+          }
         }
       },
       CallExpression(node) {
-        if (
-          node.callee.type === "Identifier" &&
-          node.callee.name === "require" &&
-          node.arguments.length === 1 &&
-          node.arguments[0].type === "Literal" &&
-          node.arguments[0].value === "prop-types"
-        ) {
+        if (isRequireOf(node, "prop-types")) {
           context.report({
             node,
             messageId: "propTypesImportDisallowed",
@@ -90,29 +89,35 @@ module.exports = {
         }
       },
       AssignmentExpression(node) {
+        const left = node.left;
         if (
-          node.left.type === "MemberExpression" &&
-          !node.left.computed &&
-          node.left.property.name === "propTypes" &&
-          node.left.object.type === "Identifier" &&
-          /^[A-Z]/.test(node.left.object.name)
+          left.type === "MemberExpression" &&
+          !left.computed &&
+          left.property.type === "Identifier" &&
+          left.property.name === "propTypes" &&
+          left.object.type === "Identifier" &&
+          /^[A-Z]/.test(left.object.name)
         ) {
           context.report({
             node,
             messageId: "propTypesDisallowed",
-            data: { name: node.left.object.name },
+            data: { name: left.object.name },
           });
         }
       },
-      "ClassBody > PropertyDefinition, ClassBody > ClassProperty"(node) {
+      "ClassBody > PropertyDefinition, ClassBody > ClassProperty"(
+        node: ClassPropertyNode,
+      ) {
         if (node.static && !node.computed && isPropTypesKey(node.key)) {
           context.report({
-            node,
+            node: node as ESTree.Node,
             messageId: "propTypesDisallowed",
-            data: { name: getEnclosingClassName(node) },
+            data: { name: getEnclosingClassName(node as ESTree.Node) },
           });
         }
       },
     };
   },
 };
+
+export = rule;

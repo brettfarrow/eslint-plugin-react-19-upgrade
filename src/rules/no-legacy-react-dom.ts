@@ -1,8 +1,19 @@
-// rules/no-legacy-react-dom.js
+// src/rules/no-legacy-react-dom.ts
+
+import type * as ESTree from "estree";
+import type { PluginRule } from "./utils/compat";
+import {
+  createLookup,
+  forEachNamespaceUse,
+  getImportedName,
+  getStaticPatternKeyName,
+  getStaticPropertyName,
+  isRequireOf,
+} from "./utils/module-usage";
 
 const SOURCE = "react-dom";
 
-const REMOVED_APIS = {
+const REMOVED_APIS: Readonly<Record<string, string>> = {
   render: "noRender",
   hydrate: "noHydrate",
   unmountComponentAtNode: "noUnmountComponentAtNode",
@@ -14,19 +25,9 @@ const REMOVED_APIS = {
   unstable_runWithPriority: "noUnstableRunWithPriority",
 };
 
-function isRequireReactDom(node) {
-  return (
-    node &&
-    node.type === "CallExpression" &&
-    node.callee.type === "Identifier" &&
-    node.callee.name === "require" &&
-    node.arguments.length === 1 &&
-    node.arguments[0].type === "Literal" &&
-    node.arguments[0].value === SOURCE
-  );
-}
+const getMessageId = createLookup(REMOVED_APIS);
 
-module.exports = {
+const rule: PluginRule = {
   meta: {
     type: "problem",
     docs: {
@@ -59,37 +60,9 @@ module.exports = {
     hasSuggestions: true,
   },
   create(context) {
-    const sourceCode = context.sourceCode ?? context.getSourceCode();
-
-    function reportApi(node, apiName) {
-      const messageId = REMOVED_APIS[apiName];
-      if (!messageId) return;
-      context.report({ node, messageId });
-    }
-
-    function trackNamespace(node) {
-      const [variable] = sourceCode.getDeclaredVariables
-        ? sourceCode.getDeclaredVariables(node)
-        : context.getDeclaredVariables(node);
-
-      if (!variable) return;
-
-      // Check member accesses through the namespace's references rather than
-      // resolving scope per MemberExpression; this also catches uses that
-      // appear above the declaration.
-      for (const { identifier } of variable.references) {
-        const parent = identifier.parent;
-
-        if (
-          parent &&
-          parent.type === "MemberExpression" &&
-          parent.object === identifier &&
-          !parent.computed &&
-          parent.property.type === "Identifier"
-        ) {
-          reportApi(parent, parent.property.name);
-        }
-      }
+    function reportApi(node: ESTree.Node, apiName: string | null) {
+      const messageId = getMessageId(apiName);
+      if (messageId) context.report({ node, messageId });
     }
 
     return {
@@ -98,56 +71,32 @@ module.exports = {
 
         for (const spec of node.specifiers) {
           if (spec.type === "ImportSpecifier") {
-            if (spec.imported && REMOVED_APIS[spec.imported.name]) {
-              context.report({
-                node: spec,
-                messageId: REMOVED_APIS[spec.imported.name],
-              });
-            }
-          } else if (
-            spec.type === "ImportDefaultSpecifier" ||
-            spec.type === "ImportNamespaceSpecifier"
-          ) {
-            trackNamespace(spec);
+            reportApi(spec, getImportedName(spec));
+          } else {
+            forEachNamespaceUse(context, spec, reportApi);
           }
         }
       },
 
       VariableDeclarator(node) {
-        if (!isRequireReactDom(node.init)) return;
+        if (!isRequireOf(node.init, SOURCE)) return;
 
         if (node.id.type === "Identifier") {
-          trackNamespace(node);
-          return;
-        }
-
-        if (node.id.type === "ObjectPattern") {
+          forEachNamespaceUse(context, node, reportApi);
+        } else if (node.id.type === "ObjectPattern") {
           for (const property of node.id.properties) {
-            if (property.type !== "Property" || property.computed) continue;
-
-            const keyName =
-              property.key.type === "Identifier"
-                ? property.key.name
-                : property.key.value;
-
-            if (!REMOVED_APIS[keyName]) continue;
-            context.report({ node: property, messageId: REMOVED_APIS[keyName] });
+            reportApi(property, getStaticPatternKeyName(property));
           }
         }
       },
 
       MemberExpression(node) {
-        if (node.computed || node.property.type !== "Identifier") {
-          return;
-        }
-
-        const apiName = node.property.name;
-        if (!REMOVED_APIS[apiName]) return;
-
-        if (isRequireReactDom(node.object)) {
-          reportApi(node, apiName);
+        if (isRequireOf(node.object, SOURCE)) {
+          reportApi(node, getStaticPropertyName(node));
         }
       },
     };
   },
 };
+
+export = rule;
